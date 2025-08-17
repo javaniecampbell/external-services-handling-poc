@@ -1,0 +1,2649 @@
+//============================================================================
+// SOLUTION STRUCTURE
+//============================================================================
+/*
+EmailNotificationSystem/
+├── src/
+│   ├── SharedServices.Email/           # NuGet Package
+│   ├── EmailSystem.API/               # Main API
+│   ├── EmailSystem.Functions/         # Azure Durable Functions
+│   └── EmailSystem.Data/              # Data Layer
+├── tests/
+│   ├── EmailSystem.API.Tests/
+│   └── EmailSystem.Functions.Tests/
+└── docker-compose.yml
+*/
+
+//============================================================================
+// 1. SharedServices.Email (NuGet Package)
+//============================================================================
+
+// SharedServices.Email/SharedServices.Email.csproj
+/*
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <PackageId>SharedServices.Email</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>EmailSystem</Authors>
+    <Description>Shared email services and abstractions</Description>
+  </PropertyGroup>
+  
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
+  </ItemGroup>
+</Project>
+*/
+
+// SharedServices.Email/Models/EmailRequest.cs
+namespace SharedServices.Email.Models;
+
+public class EmailRequest
+{
+    public string TemplateId { get; set; } = string.Empty;
+    public string[] Recipients { get; set; } = Array.Empty<string>();
+    public Dictionary<string, object> Tokens { get; set; } = new();
+    public string Subject { get; set; } = string.Empty;
+    public int Priority { get; set; } = 1;
+}
+
+public class EmailResponse
+{
+    public bool Success { get; set; }
+    public string? MessageId { get; set; }
+    public string? ErrorMessage { get; set; }
+    public DateTime SentAt { get; set; }
+}
+
+// SharedServices.Email/Abstractions/IEmailSender.cs
+namespace SharedServices.Email.Abstractions;
+
+public interface IEmailSender
+{
+    Task<EmailResponse> SendAsync(EmailRequest request, CancellationToken cancellationToken = default);
+    Task<IEnumerable<EmailResponse>> SendManyAsync(IEnumerable<EmailRequest> requests, CancellationToken cancellationToken = default);
+}
+
+// SharedServices.Email/Abstractions/IEventPublisher.cs
+namespace SharedServices.Email.Abstractions;
+
+public interface IEventPublisher
+{
+    Task PublishAsync<T>(T eventData, string eventType, CancellationToken cancellationToken = default) where T : class;
+    Task PublishManyAsync<T>(IEnumerable<T> events, string eventType, CancellationToken cancellationToken = default) where T : class;
+}
+
+// SharedServices.Email/Events/EmailEvent.cs
+namespace SharedServices.Email.Events;
+
+public class EmailEvent
+{
+    public Guid EmailId { get; set; }
+    public string TemplateId { get; set; } = string.Empty;
+    public string[] Recipients { get; set; } = Array.Empty<string>();
+    public Dictionary<string, object> Tokens { get; set; } = new();
+    public string Subject { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+//============================================================================
+// 2. EmailSystem.Data (Data Layer)
+//============================================================================
+
+// EmailSystem.Data/EmailSystem.Data.csproj
+/*
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+  </PropertyGroup>
+  
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="8.0.0" />
+  </ItemGroup>
+  
+  <ItemGroup>
+    <ProjectReference Include="../SharedServices.Email/SharedServices.Email.csproj" />
+  </ItemGroup>
+</Project>
+*/
+
+// EmailSystem.Data/Models/Application.cs
+namespace EmailSystem.Data.Models;
+
+public class Application
+{
+    public Guid Id { get; set; }
+    public string ApplicantName { get; set; } = string.Empty;
+    public string ApplicantEmail { get; set; } = string.Empty;
+    public string ApplicationType { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    
+    public virtual ICollection<Email> Emails { get; set; } = new List<Email>();
+}
+
+// EmailSystem.Data/Models/Email.cs
+namespace EmailSystem.Data.Models;
+
+public class Email
+{
+    public Guid Id { get; set; }
+    public string TemplateId { get; set; } = string.Empty;
+    public string TemplateVersion { get; set; } = "1.0";
+    public string Subject { get; set; } = string.Empty;
+    public string TokensJson { get; set; } = "{}";
+    public string Recipients { get; set; } = string.Empty; // JSON array
+    public EmailStatus Status { get; set; } = EmailStatus.Initiated;
+    public string? ErrorMessage { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    
+    // Foreign key
+    public Guid? ApplicationId { get; set; }
+    public virtual Application? Application { get; set; }
+    
+    public virtual ICollection<EmailAuditLog> AuditLogs { get; set; } = new List<EmailAuditLog>();
+}
+
+public enum EmailStatus
+{
+    Initiated = 0,
+    Created = 1,
+    Processing = 2,
+    Completed = 3,
+    Failed = 4
+}
+
+// EmailSystem.Data/Models/EmailAuditLog.cs
+namespace EmailSystem.Data.Models;
+
+public class EmailAuditLog
+{
+    public Guid Id { get; set; }
+    public Guid EmailId { get; set; }
+    public EmailStatus Status { get; set; }
+    public string? Details { get; set; }
+    public string? ErrorMessage { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    
+    public virtual Email Email { get; set; } = null!;
+}
+
+// EmailSystem.Data/Models/EmailOutbox.cs
+namespace EmailSystem.Data.Models;
+
+public class EmailOutbox
+{
+    public Guid Id { get; set; }
+    public Guid EmailId { get; set; }
+    public string EventType { get; set; } = string.Empty;
+    public string Payload { get; set; } = string.Empty;
+    public bool IsProcessed { get; set; } = false;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? ProcessedAt { get; set; }
+    
+    public virtual Email Email { get; set; } = null!;
+}
+
+// EmailSystem.Data/EmailDbContext.cs
+using Microsoft.EntityFrameworkCore;
+using EmailSystem.Data.Models;
+
+namespace EmailSystem.Data;
+
+public class EmailDbContext : DbContext
+{
+    public EmailDbContext(DbContextOptions<EmailDbContext> options) : base(options) { }
+
+    public DbSet<Application> Applications { get; set; }
+    public DbSet<Email> Emails { get; set; }
+    public DbSet<EmailAuditLog> EmailAuditLogs { get; set; }
+    public DbSet<EmailOutbox> EmailOutboxes { get; set; }
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Application>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.ApplicantName).IsRequired().HasMaxLength(200);
+            entity.Property(e => e.ApplicantEmail).IsRequired().HasMaxLength(300);
+            entity.Property(e => e.ApplicationType).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.Status).IsRequired().HasMaxLength(50);
+        });
+
+        modelBuilder.Entity<Email>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.TemplateId).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.Subject).IsRequired().HasMaxLength(500);
+            entity.Property(e => e.TokensJson).IsRequired();
+            entity.Property(e => e.Recipients).IsRequired();
+            entity.Property(e => e.Status).IsRequired();
+            
+            entity.HasOne(e => e.Application)
+                  .WithMany(a => a.Emails)
+                  .HasForeignKey(e => e.ApplicationId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<EmailAuditLog>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Status).IsRequired();
+            
+            entity.HasOne(e => e.Email)
+                  .WithMany(email => email.AuditLogs)
+                  .HasForeignKey(e => e.EmailId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<EmailOutbox>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.EventType).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.Payload).IsRequired();
+            
+            entity.HasOne(e => e.Email)
+                  .WithMany()
+                  .HasForeignKey(e => e.EmailId)
+                  .OnDelete(DeleteBehavior.Cascade);
+                  
+            entity.HasIndex(e => new { e.IsProcessed, e.CreatedAt });
+        });
+    }
+}
+
+//============================================================================
+// 3. EmailSystem.API (Main API Project)
+//============================================================================
+
+// EmailSystem.API/EmailSystem.API.csproj
+/*
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.0" />
+    <PackageReference Include="Azure.Messaging.ServiceBus" Version="7.17.0" />
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="6.5.0" />
+    <PackageReference Include="Serilog.AspNetCore" Version="8.0.0" />
+    <PackageReference Include="Serilog.Sinks.Console" Version="5.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../EmailSystem.Data/EmailSystem.Data.csproj" />
+    <ProjectReference Include="../SharedServices.Email/SharedServices.Email.csproj" />
+  </ItemGroup>
+</Project>
+*/
+
+// EmailSystem.API/DTOs/ApplicationRequestDto.cs
+namespace EmailSystem.API.DTOs;
+
+public class ApplicationRequestDto
+{
+    public string ApplicantName { get; set; } = string.Empty;
+    public string ApplicantEmail { get; set; } = string.Empty;
+    public string ApplicationType { get; set; } = string.Empty;
+    public Dictionary<string, object> AdditionalData { get; set; } = new();
+}
+
+public class ApplicationResponseDto
+{
+    public Guid ApplicationId { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+}
+
+public class EmailAuditResponseDto
+{
+    public Guid EmailId { get; set; }
+    public string Status { get; set; } = string.Empty;
+    public string? Details { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+// EmailSystem.API/Services/EventPublisherService.cs
+using Azure.Messaging.ServiceBus;
+using SharedServices.Email.Abstractions;
+using System.Text.Json;
+
+namespace EmailSystem.API.Services;
+
+public class EventPublisherService : IEventPublisher, IDisposable
+{
+    private readonly ServiceBusClient _client;
+    private readonly ServiceBusSender _sender;
+    private readonly ILogger<EventPublisherService> _logger;
+
+    public EventPublisherService(ServiceBusClient client, IConfiguration configuration, ILogger<EventPublisherService> logger)
+    {
+        _client = client;
+        _logger = logger;
+        var queueName = configuration.GetConnectionString("EmailQueueName") ?? "email-queue";
+        _sender = _client.CreateSender(queueName);
+    }
+
+    public async Task PublishAsync<T>(T eventData, string eventType, CancellationToken cancellationToken = default) where T : class
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(eventData);
+            var message = new ServiceBusMessage(json)
+            {
+                Subject = eventType,
+                ContentType = "application/json"
+            };
+
+            await _sender.SendMessageAsync(message, cancellationToken);
+            _logger.LogInformation("Published event {EventType} to service bus", eventType);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to publish event {EventType}", eventType);
+            throw;
+        }
+    }
+
+    public async Task PublishManyAsync<T>(IEnumerable<T> events, string eventType, CancellationToken cancellationToken = default) where T : class
+    {
+        var messages = events.Select(eventData =>
+        {
+            var json = JsonSerializer.Serialize(eventData);
+            return new ServiceBusMessage(json)
+            {
+                Subject = eventType,
+                ContentType = "application/json"
+            };
+        }).ToList();
+
+        if (messages.Any())
+        {
+            await _sender.SendMessagesAsync(messages, cancellationToken);
+            _logger.LogInformation("Published {Count} events of type {EventType} to service bus", messages.Count, eventType);
+        }
+    }
+
+    public void Dispose()
+    {
+        _sender?.DisposeAsync().AsTask().Wait();
+        _client?.DisposeAsync().AsTask().Wait();
+    }
+}
+
+// EmailSystem.API/Services/ApplicationService.cs
+using EmailSystem.Data;
+using EmailSystem.Data.Models;
+using EmailSystem.API.DTOs;
+using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+using SharedServices.Email.Events;
+
+namespace EmailSystem.API.Services;
+
+public class ApplicationService
+{
+    private readonly EmailDbContext _context;
+    private readonly ILogger<ApplicationService> _logger;
+
+    public ApplicationService(EmailDbContext context, ILogger<ApplicationService> logger)
+    {
+        _context = context;
+        _logger = logger;
+    }
+
+    public async Task<ApplicationResponseDto> CreateApplicationAsync(ApplicationRequestDto request, CancellationToken cancellationToken = default)
+    {
+        using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+        
+        try
+        {
+            // Create application
+            var application = new Application
+            {
+                Id = Guid.NewGuid(),
+                ApplicantName = request.ApplicantName,
+                ApplicantEmail = request.ApplicantEmail,
+                ApplicationType = request.ApplicationType,
+                Status = "Submitted"
+            };
+
+            _context.Applications.Add(application);
+
+            // Create email record
+            var email = new Email
+            {
+                Id = Guid.NewGuid(),
+                TemplateId = GetTemplateId(request.ApplicationType),
+                Subject = $"Application Confirmation - {request.ApplicationType}",
+                Recipients = JsonSerializer.Serialize(new[] { request.ApplicantEmail }),
+                TokensJson = JsonSerializer.Serialize(new Dictionary<string, object>
+                {
+                    ["ApplicantName"] = request.ApplicantName,
+                    ["ApplicationType"] = request.ApplicationType,
+                    ["ApplicationId"] = application.Id,
+                    ["AdditionalData"] = request.AdditionalData
+                }),
+                ApplicationId = application.Id,
+                Status = EmailStatus.Initiated
+            };
+
+            _context.Emails.Add(email);
+
+            // Create audit log
+            var auditLog = new EmailAuditLog
+            {
+                Id = Guid.NewGuid(),
+                EmailId = email.Id,
+                Status = EmailStatus.Initiated,
+                Details = "Email request created for application submission"
+            };
+
+            _context.EmailAuditLogs.Add(auditLog);
+
+            // Create outbox entry
+            var emailEvent = new EmailEvent
+            {
+                EmailId = email.Id,
+                TemplateId = email.TemplateId,
+                Recipients = new[] { request.ApplicantEmail },
+                Tokens = JsonSerializer.Deserialize<Dictionary<string, object>>(email.TokensJson) ?? new(),
+                Subject = email.Subject
+            };
+
+            var outboxEntry = new EmailOutbox
+            {
+                Id = Guid.NewGuid(),
+                EmailId = email.Id,
+                EventType = "EmailRequested",
+                Payload = JsonSerializer.Serialize(emailEvent)
+            };
+
+            _context.EmailOutboxes.Add(outboxEntry);
+
+            await _context.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+
+            _logger.LogInformation("Application {ApplicationId} created successfully", application.Id);
+
+            return new ApplicationResponseDto
+            {
+                ApplicationId = application.Id,
+                Status = application.Status,
+                CreatedAt = application.CreatedAt
+            };
+        }
+        catch (Exception ex)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            _logger.LogError(ex, "Failed to create application");
+            throw;
+        }
+    }
+
+    public async Task<IEnumerable<EmailAuditResponseDto>> GetEmailAuditAsync(Guid? applicationId = null, CancellationToken cancellationToken = default)
+    {
+        var query = _context.EmailAuditLogs
+            .Include(log => log.Email)
+            .AsQueryable();
+
+        if (applicationId.HasValue)
+        {
+            query = query.Where(log => log.Email.ApplicationId == applicationId);
+        }
+
+        var auditLogs = await query
+            .OrderByDescending(log => log.CreatedAt)
+            .Take(100)
+            .ToListAsync(cancellationToken);
+
+        return auditLogs.Select(log => new EmailAuditResponseDto
+        {
+            EmailId = log.EmailId,
+            Status = log.Status.ToString(),
+            Details = log.Details,
+            CreatedAt = log.CreatedAt
+        });
+    }
+
+    private static string GetTemplateId(string applicationType)
+    {
+        return applicationType.ToLower() switch
+        {
+            "loan" => "loan-confirmation",
+            "account" => "account-confirmation",
+            "card" => "card-confirmation",
+            _ => "general-confirmation"
+        };
+    }
+}
+
+// EmailSystem.API/Services/OutboxProcessorService.cs
+using EmailSystem.Data;
+using EmailSystem.Data.Models;
+using SharedServices.Email.Abstractions;
+using Microsoft.EntityFrameworkCore;
+
+namespace EmailSystem.API.Services;
+
+public class OutboxProcessorService : BackgroundService
+{
+    private readonly IServiceProvider _serviceProvider;
+    private readonly ILogger<OutboxProcessorService> _logger;
+    private readonly TimeSpan _pollingInterval = TimeSpan.FromSeconds(30);
+
+    public OutboxProcessorService(IServiceProvider serviceProvider, ILogger<OutboxProcessorService> logger)
+    {
+        _serviceProvider = serviceProvider;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        _logger.LogInformation("Outbox processor service started");
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                await ProcessOutboxMessages(stoppingToken);
+                await Task.Delay(_pollingInterval, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error processing outbox messages");
+                await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
+            }
+        }
+
+        _logger.LogInformation("Outbox processor service stopped");
+    }
+
+    private async Task ProcessOutboxMessages(CancellationToken cancellationToken)
+    {
+        using var scope = _serviceProvider.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<EmailDbContext>();
+        var eventPublisher = scope.ServiceProvider.GetRequiredService<IEventPublisher>();
+
+        var pendingMessages = await context.EmailOutboxes
+            .Where(msg => !msg.IsProcessed)
+            .OrderBy(msg => msg.CreatedAt)
+            .Take(10)
+            .ToListAsync(cancellationToken);
+
+        if (!pendingMessages.Any())
+            return;
+
+        _logger.LogInformation("Processing {Count} outbox messages", pendingMessages.Count);
+
+        foreach (var message in pendingMessages)
+        {
+            try
+            {
+                // Update email status to Created
+                var email = await context.Emails.FindAsync(message.EmailId);
+                if (email != null && email.Status == EmailStatus.Initiated)
+                {
+                    email.Status = EmailStatus.Created;
+                    email.UpdatedAt = DateTime.UtcNow;
+
+                    // Add audit log
+                    var auditLog = new EmailAuditLog
+                    {
+                        Id = Guid.NewGuid(),
+                        EmailId = email.Id,
+                        Status = EmailStatus.Created,
+                        Details = "Email moved to processing queue"
+                    };
+                    context.EmailAuditLogs.Add(auditLog);
+                }
+
+                // Publish to service bus
+                await eventPublisher.PublishAsync(message.Payload, message.EventType, cancellationToken);
+
+                // Mark as processed
+                message.IsProcessed = true;
+                message.ProcessedAt = DateTime.UtcNow;
+
+                await context.SaveChangesAsync(cancellationToken);
+                _logger.LogInformation("Processed outbox message {MessageId}", message.Id);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to process outbox message {MessageId}", message.Id);
+            }
+        }
+    }
+}
+
+// EmailSystem.API/Controllers/ApplicationsController.cs
+using Microsoft.AspNetCore.Mvc;
+using EmailSystem.API.Services;
+using EmailSystem.API.DTOs;
+
+namespace EmailSystem.API.Controllers;
+
+[ApiController]
+[Route("api/[controller]")]
+public class ApplicationsController : ControllerBase
+{
+    private readonly ApplicationService _applicationService;
+
+    public ApplicationsController(ApplicationService applicationService)
+    {
+        _applicationService = applicationService;
+    }
+
+    [HttpPost]
+    public async Task<ActionResult<ApplicationResponseDto>> SubmitApplication(
+        [FromBody] ApplicationRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!ModelState.IsValid)
+            return BadRequest(ModelState);
+
+        var result = await _applicationService.CreateApplicationAsync(request, cancellationToken);
+        return Accepted(result);
+    }
+
+    [HttpGet("emails/audit")]
+    public async Task<ActionResult<IEnumerable<EmailAuditResponseDto>>> GetEmailAudit(
+        [FromQuery] Guid? applicationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var auditLogs = await _applicationService.GetEmailAuditAsync(applicationId, cancellationToken);
+        return Ok(auditLogs);
+    }
+}
+
+// EmailSystem.API/Program.cs
+using EmailSystem.API.Services;
+using EmailSystem.Data;
+using Microsoft.EntityFrameworkCore;
+using Azure.Messaging.ServiceBus;
+using SharedServices.Email.Abstractions;
+using Serilog;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Logging
+builder.Host.UseSerilog((context, configuration) =>
+    configuration.ReadFrom.Configuration(context.Configuration));
+
+// Database
+builder.Services.AddDbContext<EmailDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+// Azure Service Bus
+builder.Services.AddSingleton(provider =>
+{
+    var connectionString = builder.Configuration.GetConnectionString("ServiceBus");
+    return new ServiceBusClient(connectionString);
+});
+
+// Services
+builder.Services.AddScoped<ApplicationService>();
+builder.Services.AddScoped<IEventPublisher, EventPublisherService>();
+builder.Services.AddHostedService<OutboxProcessorService>();
+
+// Controllers
+builder.Services.AddControllers();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
+
+var app = builder.Build();
+
+// Configure pipeline
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+
+app.UseHttpsRedirection();
+app.UseAuthorization();
+app.MapControllers();
+
+// Ensure database is created
+using (var scope = app.Services.CreateScope())
+{
+    var context = scope.ServiceProvider.GetRequiredService<EmailDbContext>();
+    await context.Database.EnsureCreatedAsync();
+}
+
+app.Run();
+
+// EmailSystem.API/appsettings.json
+/*
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "ConnectionStrings": {
+    "DefaultConnection": "Server=(localdb)\\mssqllocaldb;Database=EmailSystemDb;Trusted_Connection=true;MultipleActiveResultSets=true",
+    "ServiceBus": "Endpoint=sb://your-namespace.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=your-key",
+    "EmailQueueName": "email-queue"
+  },
+  "AllowedHosts": "*",
+  "Serilog": {
+    "Using": ["Serilog.Sinks.Console"],
+    "MinimumLevel": "Information",
+    "WriteTo": [
+      {
+        "Name": "Console"
+      }
+    ]
+  }
+}
+*/
+
+//============================================================================
+// 4. EmailSystem.Functions (Azure Durable Functions)
+//============================================================================
+
+// EmailSystem.Functions/EmailSystem.Functions.csproj
+/*
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <AzureFunctionsVersion>v4</AzureFunctionsVersion>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Azure.Functions.Worker" Version="1.20.0" />
+    <PackageReference Include="Microsoft.Azure.Functions.Worker.Sdk" Version="1.15.1" />
+    <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.DurableTask" Version="1.1.0" />
+    <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.ServiceBus" Version="5.16.0" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0" />
+    <PackageReference Include="SendGrid" Version="9.29.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../EmailSystem.Data/EmailSystem.Data.csproj" />
+    <ProjectReference Include="../SharedServices.Email/SharedServices.Email.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="host.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="local.settings.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
+    </None>
+  </ItemGroup>
+</Project>
+*/
+
+// EmailSystem.Functions/Services/SendGridEmailSender.cs
+using SendGrid;
+using SendGrid.Helpers.Mail;
+using SharedServices.Email.Abstractions;
+using SharedServices.Email.Models;
+
+namespace EmailSystem.Functions.Services;
+
+public class SendGridEmailSender : IEmailSender
+{
+    private readonly ISendGridClient _sendGridClient;
+    private readonly ILogger<SendGridEmailSender> _logger;
+
+    public SendGridEmailSender(ISendGridClient sendGridClient, ILogger<SendGridEmailSender> logger)
+    {
+        _sendGridClient = sendGridClient;
+        _logger = logger;
+    }
+
+    public async Task<EmailResponse> SendAsync(EmailRequest request, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var from = new EmailAddress("noreply@yourcompany.com", "Your Company");
+            var subject = request.Subject;
+            var to = new EmailAddress(request.Recipients.First());
+
+            // Get template content (in real app, this would come from a template service)
+            var htmlContent = await GetTemplateContentAsync(request.TemplateId, request.Tokens);
+
+            var msg = MailHelper.CreateSingleEmail(from, to, subject, htmlContent, htmlContent);
+            
+            if (request.Recipients.Length > 1)
+            {
+                foreach (var recipient in request.Recipients.Skip(1))
+                {
+                    msg.AddTo(new EmailAddress(recipient));
+                }
+            }
+
+            var response = await _sendGridClient.SendEmailAsync(msg, cancellationToken);
+
+            if (response.IsSuccessStatusCode)
+            {
+                _logger.LogInformation("Email sent successfully to {Recipients}", string.Join(", ", request.Recipients));
+                return new EmailResponse
+                {
+                    Success = true,
+                    MessageId = response.Headers.GetValues("X-Message-Id").FirstOrDefault(),
+                    SentAt = DateTime.UtcNow
+                };
+            }
+            else
+            {
+                var errorMessage = await response.Body.ReadAsStringAsync();
+                _logger.LogError("Failed to send email. Status: {StatusCode}, Error: {Error}", response.StatusCode, errorMessage);
+                return new EmailResponse
+                {
+                    Success = false,
+                    ErrorMessage = $"SendGrid error: {response.StatusCode} - {errorMessage}"
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Exception occurred while sending email");
+            return new EmailResponse
+            {
+                Success = false,
+                ErrorMessage = ex.Message
+            };
+        }
+    }
+
+    public async Task<IEnumerable<EmailResponse>> SendManyAsync(IEnumerable<EmailRequest> requests, CancellationToken cancellationToken = default)
+    {
+        var tasks = requests.Select(request => SendAsync(request, cancellationToken));
+        return await Task.WhenAll(tasks);
+    }
+
+    private async Task<string> GetTemplateContentAsync(string templateId, Dictionary<string, object> tokens)
+    {
+        // In a real application, this would fetch from a template service or database
+        var template = templateId switch
+        {
+            "loan-confirmation" => """
+                <html>
+                <body>
+                    <h1>Loan Application Confirmation</h1>
+                    <p>Dear {{ApplicantName}},</p>
+                    <p>Thank you for submitting your loan application. Your application ID is: {{ApplicationId}}</p>
+                    <p>We will review your application and contact you within 2-3 business days.</p>
+                    <p>Best regards,<br/>The Loan Team</p>
+                </body>
+                </html>
+                """,
+            "account-confirmation" => """
+                <html>
+                <body>
+                    <h1>Account Application Confirmation</h1>
+                    <p>Dear {{ApplicantName}},</p>
+                    <p>Thank you for applying for a new account. Your application ID is: {{ApplicationId}}</p>
+                    <p>We will process your application and contact you within 1-2 business days.</p>
+                    <p>Best regards,<br/>The Account Team</p>
+                </body>
+                </html>
+                """,
+            _ => """
+                <html>
+                <body>
+                    <h1>Application Confirmation</h1>
+                    <p>Dear {{ApplicantName}},</p>
+                    <p>Thank you for your application. Your application ID is: {{ApplicationId}}</p>
+                    <p>We will review your application and contact you soon.</p>
+                    <p>Best regards,<br/>Customer Service</p>
+                </body>
+                </html>
+                """
+        };
+
+        // Replace tokens
+        foreach (var token in tokens)
+        {
+            template = template.Replace($"{{{{{token.Key}}}}}", token.Value?.ToString() ?? "");
+        }
+
+        return await Task.FromResult(template);
+    }
+}
+
+// EmailSystem.Functions/EmailFunctions.cs
+using Microsoft.Azure.Functions.Worker;
+using Microsoft.DurableTask;
+using Microsoft.Extensions.Logging;
+using SharedServices.Email.Events;
+using SharedServices.Email.Abstractions;
+using EmailSystem.Data;
+using EmailSystem.Data.Models;
+using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+
+namespace EmailSystem.Functions;
+
+public class EmailFunctions
+{
+    private readonly EmailDbContext _context;
+    private readonly IEmailSender _emailSender;
+    private readonly ILogger<EmailFunctions> _logger;
+
+    public EmailFunctions(EmailDbContext context, IEmailSender emailSender, ILogger<EmailFunctions> logger)
+    {
+        _context = context;
+        _emailSender = emailSender;
+        _logger = logger;
+    }
+
+    [Function("EmailProcessor")]
+    public async Task<string> RunOrchestrator([OrchestrationTrigger] TaskOrchestrationContext context)
+    {
+        var input = context.GetInput<string>();
+        var emailEvent = JsonSerializer.Deserialize<EmailEvent>(input);
+
+        if (emailEvent == null)
+        {
+            return "Invalid email event";
+        }
+
+        _logger.LogInformation("Processing email event for EmailId: {EmailId}", emailEvent.EmailId);
+
+        try
+        {
+            // Update status to Processing
+            await context.CallActivityAsync("UpdateEmailStatus", 
+                new { EmailId = emailEvent.EmailId, Status = EmailStatus.Processing, Details = "Email processing started" });
+
+            // Send email
+            var result = await context.CallActivityAsync<bool>("SendEmail", emailEvent);
+
+            if (result)
+            {
+                // Update status to Completed
+                await context.CallActivityAsync("UpdateEmailStatus", 
+                    new { EmailId = emailEvent.EmailId, Status = EmailStatus.Completed, Details = "Email sent successfully" });
+                
+                return "Email sent successfully";
+            }
+            else
+            {
+                // Update status to Failed
+                await context.CallActivityAsync("UpdateEmailStatus", 
+                    new { EmailId = emailEvent.EmailId, Status = EmailStatus.Failed, Details = "Email sending failed" });
+                
+                return "Email sending failed";
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error processing email {EmailId}", emailEvent.EmailId);
+            
+            await context.CallActivityAsync("UpdateEmailStatus", 
+                new { EmailId = emailEvent.EmailId, Status = EmailStatus.Failed, Details = $"Error: {ex.Message}" });
+            
+            return $"Error: {ex.Message}";
+        }
+    }
+
+    [Function("EmailTrigger")]
+    public async Task EmailTrigger(
+        [ServiceBusTrigger("email-queue", Connection = "ServiceBusConnection")] string queueItem,
+        [DurableClient] DurableTaskClient client)
+    {
+        _logger.LogInformation("Email trigger received: {QueueItem}", queueItem);
+
+        var instanceId = Guid.NewGuid().ToString();
+        await client.ScheduleNewOrchestrationInstanceAsync("EmailProcessor", queueItem, instanceId);
+        
+        _logger.LogInformation("Started orchestration with ID: {InstanceId}", instanceId);
+    }
+
+    [Function("SendEmail")]
+    public async Task<bool> SendEmail([ActivityTrigger] EmailEvent emailEvent)
+    {
+        try
+        {
+            var request = new SharedServices.Email.Models.EmailRequest
+            {
+                TemplateId = emailEvent.TemplateId,
+                Recipients = emailEvent.Recipients,
+                Tokens = emailEvent.Tokens,
+                Subject = emailEvent.Subject
+            };
+
+            var response = await _emailSender.SendAsync(request);
+            return response.Success;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send email for EmailId: {EmailId}", emailEvent.EmailId);
+            return false;
+        }
+    }
+
+    [Function("UpdateEmailStatus")]
+    public async Task UpdateEmailStatus([ActivityTrigger] dynamic input)
+    {
+        var emailId = Guid.Parse(input.EmailId.ToString());
+        var status = Enum.Parse<EmailStatus>(input.Status.ToString());
+        var details = input.Details?.ToString();
+
+        var email = await _context.Emails.FindAsync(emailId);
+        if (email != null)
+        {
+            email.Status = status;
+            email.UpdatedAt = DateTime.UtcNow;
+
+            var auditLog = new EmailAuditLog
+            {
+                Id = Guid.NewGuid(),
+                EmailId = emailId,
+                Status = status,
+                Details = details
+            };
+
+            _context.EmailAuditLogs.Add(auditLog);
+            await _context.SaveChangesAsync();
+
+            _logger.LogInformation("Updated email {EmailId} status to {Status}", emailId, status);
+        }
+    }
+}
+
+// EmailSystem.Functions/Program.cs
+using Microsoft.Azure.Functions.Worker;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using EmailSystem.Data;
+using Microsoft.EntityFrameworkCore;
+using SendGrid.Extensions.DependencyInjection;
+using SharedServices.Email.Abstractions;
+using EmailSystem.Functions.Services;
+
+var host = new HostBuilder()
+    .ConfigureFunctionsWebApplication()
+    .ConfigureServices((context, services) =>
+    {
+        services.AddApplicationInsightsTelemetryWorkerService();
+        services.ConfigureFunctionsApplicationInsights();
+
+        // Database
+        services.AddDbContext<EmailDbContext>(options =>
+            options.UseSqlServer(context.Configuration.GetConnectionString("DefaultConnection")));
+
+        // SendGrid
+        services.AddSendGrid(options =>
+        {
+            options.ApiKey = context.Configuration["SendGridApiKey"];
+        });
+
+        // Email service
+        services.AddScoped<IEmailSender, SendGridEmailSender>();
+    })
+    .Build();
+
+host.Run();
+
+// EmailSystem.Functions/host.json
+/*
+{
+  "version": "2.0",
+  "logging": {
+    "applicationInsights": {
+      "samplingSettings": {
+        "isEnabled": true,
+        "excludedTypes": "Request"
+      }
+    }
+  },
+  "extensionBundle": {
+    "id": "Microsoft.Azure.Functions.ExtensionBundle",
+    "version": "[4.*, 5.0.0)"
+  },
+  "functionTimeout": "00:05:00"
+}
+*/
+
+// EmailSystem.Functions/local.settings.json
+/*
+{
+  "IsEncrypted": false,
+  "Values": {
+    "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+    "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+    "ServiceBusConnection": "Endpoint=sb://your-namespace.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=your-key",
+    "DefaultConnection": "Server=(localdb)\\mssqllocaldb;Database=EmailSystemDb;Trusted_Connection=true;MultipleActiveResultSets=true",
+    "SendGridApiKey": "your-sendgrid-api-key"
+  }
+}
+*/
+
+//============================================================================
+// 5. Test Projects
+//============================================================================
+
+// EmailSystem.API.Tests/EmailSystem.API.Tests.csproj
+/*
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.8.0" />
+    <PackageReference Include="xunit" Version="2.6.1" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.5.3" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.InMemory" Version="8.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="8.0.0" />
+    <PackageReference Include="Moq" Version="4.20.69" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../EmailSystem.API/EmailSystem.API.csproj" />
+  </ItemGroup>
+</Project>
+*/
+
+// EmailSystem.API.Tests/ApplicationServiceTests.cs
+using EmailSystem.API.Services;
+using EmailSystem.API.DTOs;
+using EmailSystem.Data;
+using EmailSystem.Data.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Moq;
+using Xunit;
+
+namespace EmailSystem.API.Tests;
+
+public class ApplicationServiceTests : IDisposable
+{
+    private readonly EmailDbContext _context;
+    private readonly ApplicationService _service;
+    private readonly Mock<ILogger<ApplicationService>> _loggerMock;
+
+    public ApplicationServiceTests()
+    {
+        var options = new DbContextOptionsBuilder<EmailDbContext>()
+            .UseInMemoryDatabase(databaseName: Guid.NewGuid().ToString())
+            .Options;
+
+        _context = new EmailDbContext(options);
+        _loggerMock = new Mock<ILogger<ApplicationService>>();
+        _service = new ApplicationService(_context, _loggerMock.Object);
+    }
+
+    [Fact]
+    public async Task CreateApplicationAsync_ShouldCreateApplicationAndEmail()
+    {
+        // Arrange
+        var request = new ApplicationRequestDto
+        {
+            ApplicantName = "John Doe",
+            ApplicantEmail = "john@example.com",
+            ApplicationType = "Loan"
+        };
+
+        // Act
+        var result = await _service.CreateApplicationAsync(request);
+
+        // Assert
+        Assert.NotEqual(Guid.Empty, result.ApplicationId);
+        Assert.Equal("Submitted", result.Status);
+
+        var application = await _context.Applications.FindAsync(result.ApplicationId);
+        Assert.NotNull(application);
+        Assert.Equal(request.ApplicantName, application.ApplicantName);
+
+        var email = await _context.Emails.FirstOrDefaultAsync(e => e.ApplicationId == result.ApplicationId);
+        Assert.NotNull(email);
+        Assert.Equal("loan-confirmation", email.TemplateId);
+        Assert.Equal(EmailStatus.Initiated, email.Status);
+
+        var auditLog = await _context.EmailAuditLogs.FirstOrDefaultAsync(a => a.EmailId == email.Id);
+        Assert.NotNull(auditLog);
+        Assert.Equal(EmailStatus.Initiated, auditLog.Status);
+
+        var outboxEntry = await _context.EmailOutboxes.FirstOrDefaultAsync(o => o.EmailId == email.Id);
+        Assert.NotNull(outboxEntry);
+        Assert.Equal("EmailRequested", outboxEntry.EventType);
+        Assert.False(outboxEntry.IsProcessed);
+    }
+
+    [Theory]
+    [InlineData("loan", "loan-confirmation")]
+    [InlineData("account", "account-confirmation")]
+    [InlineData("card", "card-confirmation")]
+    [InlineData("other", "general-confirmation")]
+    public async Task CreateApplicationAsync_ShouldSelectCorrectTemplate(string applicationType, string expectedTemplateId)
+    {
+        // Arrange
+        var request = new ApplicationRequestDto
+        {
+            ApplicantName = "Test User",
+            ApplicantEmail = "test@example.com",
+            ApplicationType = applicationType
+        };
+
+        // Act
+        var result = await _service.CreateApplicationAsync(request);
+
+        // Assert
+        var email = await _context.Emails.FirstOrDefaultAsync(e => e.ApplicationId == result.ApplicationId);
+        Assert.NotNull(email);
+        Assert.Equal(expectedTemplateId, email.TemplateId);
+    }
+
+    public void Dispose()
+    {
+        _context.Dispose();
+    }
+}
+
+// EmailSystem.API.Tests/IntegrationTests.cs
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using EmailSystem.Data;
+using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+using EmailSystem.API.DTOs;
+using System.Text;
+using Xunit;
+
+namespace EmailSystem.API.Tests;
+
+public class IntegrationTests : IClassFixture<WebApplicationFactory<Program>>
+{
+    private readonly WebApplicationFactory<Program> _factory;
+    private readonly HttpClient _client;
+
+    public IntegrationTests(WebApplicationFactory<Program> factory)
+    {
+        _factory = factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureServices(services =>
+            {
+                var descriptor = services.SingleOrDefault(
+                    d => d.ServiceType == typeof(DbContextOptions<EmailDbContext>));
+
+                if (descriptor != null)
+                    services.Remove(descriptor);
+
+                services.AddDbContext<EmailDbContext>(options =>
+                    options.UseInMemoryDatabase("InMemoryDbForTesting"));
+            });
+        });
+
+        _client = _factory.CreateClient();
+    }
+
+    [Fact]
+    public async Task SubmitApplication_ShouldReturnAccepted()
+    {
+        // Arrange
+        var request = new ApplicationRequestDto
+        {
+            ApplicantName = "Integration Test User",
+            ApplicantEmail = "integration@example.com",
+            ApplicationType = "Loan"
+        };
+
+        var json = JsonSerializer.Serialize(request);
+        var content = new StringContent(json, Encoding.UTF8, "application/json");
+
+        // Act
+        var response = await _client.PostAsync("/api/applications", content);
+
+        // Assert
+        Assert.Equal(System.Net.HttpStatusCode.Accepted, response.StatusCode);
+
+        var responseContent = await response.Content.ReadAsStringAsync();
+        var result = JsonSerializer.Deserialize<ApplicationResponseDto>(responseContent, new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true
+        });
+
+        Assert.NotNull(result);
+        Assert.NotEqual(Guid.Empty, result.ApplicationId);
+        Assert.Equal("Submitted", result.Status);
+    }
+
+    [Fact]
+    public async Task GetEmailAudit_ShouldReturnAuditLogs()
+    {
+        // Act
+        var response = await _client.GetAsync("/api/applications/emails/audit");
+
+        // Assert
+        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+
+        var responseContent = await response.Content.ReadAsStringAsync();
+        var result = JsonSerializer.Deserialize<IEnumerable<EmailAuditResponseDto>>(responseContent, new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true
+        });
+
+        Assert.NotNull(result);
+    }
+}
+
+//============================================================================
+// 6. Docker Compose & Setup
+//============================================================================
+
+// docker-compose.yml
+/*
+version: '3.8'
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      SA_PASSWORD: "YourStrong@Passw0rd"
+      ACCEPT_EULA: "Y"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqlserver_data:/var/opt/mssql
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    ports:
+      - "10000:10000"
+      - "10001:10001"
+      - "10002:10002"
+    volumes:
+      - azurite_data:/data
+    command: "azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0"
+
+volumes:
+  sqlserver_data:
+  azurite_data:
+*/
+
+//============================================================================
+// 5. Frontend Application (React/TypeScript)
+//============================================================================
+
+// frontend/package.json
+/*
+{
+  "name": "email-system-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "@types/node": "^20.0.0",
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-scripts": "5.0.1",
+    "typescript": "^5.0.0",
+    "axios": "^1.6.0",
+    "react-hook-form": "^7.47.0",
+    "react-toastify": "^9.1.3",
+    "tailwindcss": "^3.3.0",
+    "autoprefixer": "^10.4.16",
+    "postcss": "^8.4.31"
+  },
+  "scripts": {
+    "start": "react-scripts start",
+    "build": "react-scripts build",
+    "test": "react-scripts test",
+    "eject": "react-scripts eject"
+  },
+  "eslintConfig": {
+    "extends": [
+      "react-app",
+      "react-app/jest"
+    ]
+  },
+  "browserslist": {
+    "production": [
+      ">0.2%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 1 chrome version",
+      "last 1 firefox version",
+      "last 1 safari version"
+    ]
+  }
+}
+*/
+
+// frontend/src/types/index.ts
+export interface ApplicationRequest {
+  applicantName: string;
+  applicantEmail: string;
+  applicationType: string;
+  additionalData: Record<string, any>;
+}
+
+export interface ApplicationResponse {
+  applicationId: string;
+  status: string;
+  createdAt: string;
+}
+
+export interface ApiError {
+  message: string;
+  details?: string;
+}
+
+// frontend/src/services/api.ts
+import axios from 'axios';
+import { ApplicationRequest, ApplicationResponse } from '../types';
+
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'https://localhost:7000/api';
+
+const apiClient = axios.create({
+  baseURL: API_BASE_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+// Request interceptor for logging
+apiClient.interceptors.request.use(
+  (config) => {
+    console.log(`Making ${config.method?.toUpperCase()} request to ${config.url}`);
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
+
+// Response interceptor for error handling
+apiClient.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    console.error('API Error:', error.response?.data || error.message);
+    return Promise.reject(error);
+  }
+);
+
+export const applicationService = {
+  submitApplication: async (data: ApplicationRequest): Promise<ApplicationResponse> => {
+    const response = await apiClient.post('/applications', data);
+    return response.data;
+  },
+
+  getApplicationStatus: async (applicationId: string): Promise<ApplicationResponse> => {
+    const response = await apiClient.get(`/applications/${applicationId}`);
+    return response.data;
+  }
+};
+
+// frontend/src/components/ApplicationForm.tsx
+import React, { useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { toast } from 'react-toastify';
+import { applicationService } from '../services/api';
+import { ApplicationRequest } from '../types';
+
+interface FormData {
+  applicantName: string;
+  applicantEmail: string;
+  applicationType: string;
+  phoneNumber: string;
+  income: string;
+  employmentStatus: string;
+}
+
+const ApplicationForm: React.FC = () => {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submittedApplication, setSubmittedApplication] = useState<string | null>(null);
+
+  const {
+    register,
+    handleSubmit,
+    formState: { errors },
+    reset
+  } = useForm<FormData>();
+
+  const onSubmit = async (data: FormData) => {
+    setIsSubmitting(true);
+    
+    try {
+      const applicationRequest: ApplicationRequest = {
+        applicantName: data.applicantName,
+        applicantEmail: data.applicantEmail,
+        applicationType: data.applicationType,
+        additionalData: {
+          phoneNumber: data.phoneNumber,
+          income: data.income,
+          employmentStatus: data.employmentStatus
+        }
+      };
+
+      const response = await applicationService.submitApplication(applicationRequest);
+      
+      toast.success('Application submitted successfully!');
+      setSubmittedApplication(response.applicationId);
+      reset();
+    } catch (error: any) {
+      toast.error(error.response?.data?.message || 'Failed to submit application');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  if (submittedApplication) {
+    return (
+      <div className="max-w-md mx-auto mt-8 p-6 bg-green-50 border border-green-200 rounded-lg">
+        <div className="text-center">
+          <div className="w-16 h-16 mx-auto mb-4 bg-green-100 rounded-full flex items-center justify-center">
+            <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+            </svg>
+          </div>
+          <h2 className="text-xl font-semibold text-green-800 mb-2">Application Submitted!</h2>
+          <p className="text-green-700 mb-4">
+            Your application has been successfully submitted and a confirmation email will be sent shortly.
+          </p>
+          <div className="bg-white p-3 rounded border border-green-200 mb-4">
+            <p className="text-sm text-gray-600">Application ID:</p>
+            <p className="font-mono text-sm text-gray-800 break-all">{submittedApplication}</p>
+          </div>
+          <button
+            onClick={() => {
+              setSubmittedApplication(null);
+              reset();
+            }}
+            className="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 transition-colors"
+          >
+            Submit Another Application
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-w-md mx-auto mt-8 p-6 bg-white shadow-lg rounded-lg">
+      <h2 className="text-2xl font-bold text-gray-800 mb-6 text-center">Submit Application</h2>
+      
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Full Name *
+          </label>
+          <input
+            {...register('applicantName', { 
+              required: 'Full name is required',
+              minLength: { value: 2, message: 'Name must be at least 2 characters' }
+            })}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="Enter your full name"
+          />
+          {errors.applicantName && (
+            <p className="text-red-500 text-xs mt-1">{errors.applicantName.message}</p>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Email Address *
+          </label>
+          <input
+            type="email"
+            {...register('applicantEmail', { 
+              required: 'Email is required',
+              pattern: {
+                value: /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i,
+                message: 'Invalid email address'
+              }
+            })}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="Enter your email address"
+          />
+          {errors.applicantEmail && (
+            <p className="text-red-500 text-xs mt-1">{errors.applicantEmail.message}</p>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Application Type *
+          </label>
+          <select
+            {...register('applicationType', { required: 'Application type is required' })}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">Select application type</option>
+            <option value="Loan">Personal Loan</option>
+            <option value="Account">Bank Account</option>
+            <option value="Card">Credit Card</option>
+            <option value="Mortgage">Mortgage</option>
+          </select>
+          {errors.applicationType && (
+            <p className="text-red-500 text-xs mt-1">{errors.applicationType.message}</p>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Phone Number
+          </label>
+          <input
+            type="tel"
+            {...register('phoneNumber')}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="Enter your phone number"
+          />
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Annual Income
+          </label>
+          <input
+            type="number"
+            {...register('income')}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+            placeholder="Enter your annual income"
+          />
+        </div>
+
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            Employment Status
+          </label>
+          <select
+            {...register('employmentStatus')}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">Select employment status</option>
+            <option value="Employed">Employed</option>
+            <option value="Self-Employed">Self-Employed</option>
+            <option value="Unemployed">Unemployed</option>
+            <option value="Retired">Retired</option>
+            <option value="Student">Student</option>
+          </select>
+        </div>
+
+        <button
+          type="submit"
+          disabled={isSubmitting}
+          className="w-full bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-400 disabled:cursor-not-allowed transition-colors"
+        >
+          {isSubmitting ? 'Submitting...' : 'Submit Application'}
+        </button>
+      </form>
+    </div>
+  );
+};
+
+export default ApplicationForm;
+
+// frontend/src/App.tsx
+import React from 'react';
+import { ToastContainer } from 'react-toastify';
+import ApplicationForm from './components/ApplicationForm';
+import 'react-toastify/dist/ReactToastify.css';
+import './App.css';
+
+function App() {
+  return (
+    <div className="min-h-screen bg-gray-100">
+      <header className="bg-white shadow">
+        <div className="max-w-7xl mx-auto py-6 px-4 sm:px-6 lg:px-8">
+          <h1 className="text-3xl font-bold text-gray-900">Banking Application Portal</h1>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto py-6 sm:px-6 lg:px-8">
+        <div className="px-4 py-6 sm:px-0">
+          <ApplicationForm />
+        </div>
+      </main>
+
+      <ToastContainer
+        position="top-right"
+        autoClose={5000}
+        hideProgressBar={false}
+        newestOnTop={false}
+        closeOnClick
+        rtl={false}
+        pauseOnFocusLoss
+        draggable
+        pauseOnHover
+      />
+    </div>
+  );
+}
+
+export default App;
+
+// frontend/tailwind.config.js
+/*
+/** @type {import('tailwindcss').Config} */
+module.exports = {
+  content: [
+    "./src/**/*.{js,jsx,ts,tsx}",
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+}
+*/
+
+// frontend/src/index.css
+/*
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+code {
+  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
+    monospace;
+}
+*/
+
+//============================================================================
+// 6. Admin Dashboard (React/TypeScript)
+//============================================================================
+
+// admin-dashboard/package.json
+/*
+{
+  "name": "email-system-admin-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "@types/node": "^20.0.0",
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-scripts": "5.0.1",
+    "typescript": "^5.0.0",
+    "axios": "^1.6.0",
+    "react-router-dom": "^6.18.0",
+    "recharts": "^2.8.0",
+    "date-fns": "^2.30.0",
+    "tailwindcss": "^3.3.0",
+    "autoprefixer": "^10.4.16",
+    "postcss": "^8.4.31",
+    "react-toastify": "^9.1.3"
+  },
+  "scripts": {
+    "start": "react-scripts start",
+    "build": "react-scripts build",
+    "test": "react-scripts test",
+    "eject": "react-scripts eject"
+  },
+  "eslintConfig": {
+    "extends": [
+      "react-app",
+      "react-app/jest"
+    ]
+  },
+  "browserslist": {
+    "production": [
+      ">0.2%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 1 chrome version",
+      "last 1 firefox version",
+      "last 1 safari version"
+    ]
+  }
+}
+*/
+
+// admin-dashboard/src/types/index.ts
+export interface Application {
+  id: string;
+  applicantName: string;
+  applicantEmail: string;
+  applicationType: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailAudit {
+  emailId: string;
+  status: string;
+  details?: string;
+  createdAt: string;
+}
+
+export interface EmailStats {
+  totalEmails: number;
+  completed: number;
+  failed: number;
+  processing: number;
+  successRate: number;
+}
+
+// admin-dashboard/src/services/adminApi.ts
+import axios from 'axios';
+import { Application, EmailAudit } from '../types';
+
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'https://localhost:7000/api';
+
+const apiClient = axios.create({
+  baseURL: API_BASE_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+export const adminService = {
+  getApplications: async (): Promise<Application[]> => {
+    const response = await apiClient.get('/admin/applications');
+    return response.data;
+  },
+
+  getEmailAudit: async (applicationId?: string): Promise<EmailAudit[]> => {
+    const params = applicationId ? { applicationId } : {};
+    const response = await apiClient.get('/applications/emails/audit', { params });
+    return response.data;
+  },
+
+  getEmailStats: async (): Promise<EmailStats> => {
+    const response = await apiClient.get('/admin/email-stats');
+    return response.data;
+  },
+
+  retryFailedEmail: async (emailId: string): Promise<void> => {
+    await apiClient.post(`/admin/emails/${emailId}/retry`);
+  }
+};
+
+// admin-dashboard/src/components/Dashboard.tsx
+import React, { useState, useEffect } from 'react';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
+import { format } from 'date-fns';
+import { adminService } from '../services/adminApi';
+import { EmailAudit, EmailStats } from '../types';
+
+const Dashboard: React.FC = () => {
+  const [emailAudits, setEmailAudits] = useState<EmailAudit[]>([]);
+  const [emailStats, setEmailStats] = useState<EmailStats | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    const fetchData = async () => {
+      setLoading(true);
+      try {
+        const [audits, stats] = await Promise.all([
+          adminService.getEmailAudit(),
+          adminService.getEmailStats()
+        ]);
+        setEmailAudits(audits);
+        setEmailStats(stats);
+      } catch (error) {
+        console.error('Failed to fetch dashboard data:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchData();
+  }, [refreshKey]);
+
+  const handleRefresh = () => {
+    setRefreshKey(prev => prev + 1);
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+      </div>
+    );
+  }
+
+  // Prepare chart data
+  const statusCounts = emailAudits.reduce((acc, audit) => {
+    acc[audit.status] = (acc[audit.status] || 0) + 1;
+    return acc;
+  }, {} as Record<string, number>);
+
+  const pieData = Object.entries(statusCounts).map(([status, count]) => ({
+    name: status,
+    value: count
+  }));
+
+  const COLORS = ['#0088FE', '#00C49F', '#FFBB28', '#FF8042', '#8884d8'];
+
+  // Timeline data for last 24 hours
+  const timelineData = emailAudits
+    .filter(audit => {
+      const auditDate = new Date(audit.createdAt);
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      return auditDate > yesterday;
+    })
+    .reduce((acc, audit) => {
+      const hour = format(new Date(audit.createdAt), 'HH:00');
+      const existing = acc.find(item => item.hour === hour);
+      if (existing) {
+        existing[audit.status] = (existing[audit.status] || 0) + 1;
+      } else {
+        acc.push({ hour, [audit.status]: 1 });
+      }
+      return acc;
+    }, [] as any[]);
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex justify-between items-center">
+        <h1 className="text-3xl font-bold text-gray-900">Email System Dashboard</h1>
+        <button
+          onClick={handleRefresh}
+          className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-2"
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          Refresh
+        </button>
+      </div>
+
+      {/* Stats Cards */}
+      {emailStats && (
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
+          <div className="bg-white p-6 rounded-lg shadow">
+            <div className="flex items-center">
+              <div className="p-3 rounded-full bg-blue-100">
+                <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 4.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                </svg>
+              </div>
+              <div className="ml-4">
+                <p className="text-sm font-medium text-gray-600">Total Emails</p>
+                <p className="text-2xl font-semibold text-gray-900">{emailStats.totalEmails}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white p-6 rounded-lg shadow">
+            <div className="flex items-center">
+              <div className="p-3 rounded-full bg-green-100">
+                <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                </svg>
+              </div>
+              <div className="ml-4">
+                <p className="text-sm font-medium text-gray-600">Completed</p>
+                <p className="text-2xl font-semibold text-gray-900">{emailStats.completed}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white p-6 rounded-lg shadow">
+            <div className="flex items-center">
+              <div className="p-3 rounded-full bg-red-100">
+                <svg className="w-6 h-6 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </div>
+              <div className="ml-4">
+                <p className="text-sm font-medium text-gray-600">Failed</p>
+                <p className="text-2xl font-semibold text-gray-900">{emailStats.failed}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white p-6 rounded-lg shadow">
+            <div className="flex items-center">
+              <div className="p-3 rounded-full bg-yellow-100">
+                <svg className="w-6 h-6 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+              </div>
+              <div className="ml-4">
+                <p className="text-sm font-medium text-gray-600">Success Rate</p>
+                <p className="text-2xl font-semibold text-gray-900">{emailStats.successRate.toFixed(1)}%</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Charts */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Status Distribution */}
+        <div className="bg-white p-6 rounded-lg shadow">
+          <h2 className="text-lg font-semibold text-gray-900 mb-4">Email Status Distribution</h2>
+          <ResponsiveContainer width="100%" height={300}>
+            <PieChart>
+              <Pie
+                data={pieData}
+                cx="50%"
+                cy="50%"
+                labelLine={false}
+                label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`}
+                outerRadius={80}
+                fill="#8884d8"
+                dataKey="value"
+              >
+                {pieData.map((entry, index) => (
+                  <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                ))}
+              </Pie>
+              <Tooltip />
+            </PieChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Timeline */}
+        <div className="bg-white p-6 rounded-lg shadow">
+          <h2 className="text-lg font-semibold text-gray-900 mb-4">Email Activity (Last 24 Hours)</h2>
+          <ResponsiveContainer width="100%" height={300}>
+            <BarChart data={timelineData}>
+              <CartesianGrid strokeDasharray="3 3" />
+              <XAxis dataKey="hour" />
+              <YAxis />
+              <Tooltip />
+              <Legend />
+              <Bar dataKey="Completed" fill="#10B981" />
+              <Bar dataKey="Failed" fill="#EF4444" />
+              <Bar dataKey="Processing" fill="#F59E0B" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default Dashboard;
+
+// admin-dashboard/src/components/EmailAuditTable.tsx
+import React, { useState, useEffect } from 'react';
+import { format } from 'date-fns';
+import { adminService } from '../services/adminApi';
+import { EmailAudit } from '../types';
+
+const EmailAuditTable: React.FC = () => {
+  const [emailAudits, setEmailAudits] = useState<EmailAudit[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<string>('');
+  const [statusFilter, setStatusFilter] = useState<string>('');
+
+  useEffect(() => {
+    const fetchAudits = async () => {
+      setLoading(true);
+      try {
+        const audits = await adminService.getEmailAudit();
+        setEmailAudits(audits);
+      } catch (error) {
+        console.error('Failed to fetch email audits:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchAudits();
+  }, []);
+
+  const filteredAudits = emailAudits.filter(audit => {
+    const matchesSearch = audit.emailId.toLowerCase().includes(filter.toLowerCase()) ||
+                         audit.details?.toLowerCase().includes(filter.toLowerCase());
+    const matchesStatus = statusFilter === '' || audit.status === statusFilter;
+    return matchesSearch && matchesStatus;
+  });
+
+  const getStatusBadge = (status: string) => {
+    const baseClasses = "inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium";
+    
+    switch (status.toLowerCase()) {
+      case 'completed':
+        return `${baseClasses} bg-green-100 text-green-800`;
+      case 'failed':
+        return `${baseClasses} bg-red-100 text-red-800`;
+      case 'processing':
+        return `${baseClasses} bg-yellow-100 text-yellow-800`;
+      case 'initiated':
+        return `${baseClasses} bg-blue-100 text-blue-800`;
+      case 'created':
+        return `${baseClasses} bg-purple-100 text-purple-800`;
+      default:
+        return `${baseClasses} bg-gray-100 text-gray-800`;
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-between items-center">
+        <h2 className="text-2xl font-bold text-gray-900">Email Audit Log</h2>
+      </div>
+
+      {/* Filters */}
+      <div className="flex space-x-4 mb-6">
+        <div className="flex-1">
+          <input
+            type="text"
+            placeholder="Search by email ID or details..."
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </div>
+        <div>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">All Statuses</option>
+            <option value="Initiated">Initiated</option>
+            <option value="Created">Created</option>
+            <option value="Processing">Processing</option>
+            <option value="Completed">Completed</option>
+            <option value="Failed">Failed</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Table */}
+      <div className="bg-white shadow overflow-hidden sm:rounded-md">
+        <ul className="divide-y divide-gray-200">
+          {filteredAudits.length === 0 ? (
+            <li className="px-6 py-8 text-center text-gray-500">
+              No email audit records found.
+            </li>
+          ) : (
+            filteredAudits.map((audit, index) => (
+              <li key={`${audit.emailId}-${index}`} className="px-6 py-4">
+                <div className="flex items-center justify-between">
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center space-x-3">
+                      <span className={getStatusBadge(audit.status)}>
+                        {audit.status}
+                      </span>
+                      <span className="text-sm font-medium text-gray-900 truncate">
+                        {audit.emailId}
+                      </span>
+                    </div>
+                    {audit.details && (
+                      <p className="mt-1 text-sm text-gray-500">{audit.details}</p>
+                    )}
+                  </div>
+                  <div className="flex-shrink-0 text-sm text-gray-500">
+                    {format(new Date(audit.createdAt), 'MMM dd, yyyy HH:mm:ss')}
+                  </div>
+                </div>
+              </li>
+            ))
+          )}
+        </ul>
+      </div>
+
+      {/* Pagination would go here in a real application */}
+      <div className="flex justify-between items-center mt-6">
+        <p className="text-sm text-gray-700">
+          Showing {filteredAudits.length} of {emailAudits.length} results
+        </p>
+      </div>
+    </div>
+  );
+};
+
+export default EmailAuditTable;
+
+// admin-dashboard/src/components/Layout.tsx
+import React from 'react';
+import { NavLink, Outlet } from 'react-router-dom';
+
+const Layout: React.FC = () => {
+  return (
+    <div className="min-h-screen bg-gray-100">
+      {/* Navigation */}
+      <nav className="bg-white shadow">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between h-16">
+            <div className="flex">
+              <div className="flex-shrink-0 flex items-center">
+                <h1 className="text-xl font-bold text-gray-900">Email System Admin</h1>
+              </div>
+              <div className="hidden sm:ml-6 sm:flex sm:space-x-8">
+                <NavLink
+                  to="/"
+                  className={({ isActive }) =>
+                    isActive
+                      ? "border-indigo-500 text-gray-900 inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium"
+                      : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium"
+                  }
+                >
+                  Dashboard
+                </NavLink>
+                <NavLink
+                  to="/email-audit"
+                  className={({ isActive }) =>
+                    isActive
+                      ? "border-indigo-500 text-gray-900 inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium"
+                      : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700 inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium"
+                  }
+                >
+                  Email Audit
+                </NavLink>
+              </div>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      {/* Main content */}
+      <main className="max-w-7xl mx-auto py-6 sm:px-6 lg:px-8">
+        <div className="px-4 py-6 sm:px-0">
+          <Outlet />
+        </div>
+      </main>
+    </div>
+  );
+};
+
+export default Layout;
+
+// admin-dashboard/src/App.tsx
+import React from 'react';
+import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { ToastContainer } from 'react-toastify';
+import Layout from './components/Layout';
+import Dashboard from './components/Dashboard';
+import EmailAuditTable from './components/EmailAuditTable';
+import 'react-toastify/dist/ReactToastify.css';
+import './App.css';
+
+function App() {
+  return (
+    <Router>
+      <div className="App">
+        <Routes>
+          <Route path="/" element={<Layout />}>
+            <Route index element={<Dashboard />} />
+            <Route path="email-audit" element={<EmailAuditTable />} />
+          </Route>
+        </Routes>
+
+        <ToastContainer
+          position="top-right"
+          autoClose={5000}
+          hideProgressBar={false}
+          newestOnTop={false}
+          closeOnClick
+          rtl={false}
+          pauseOnFocusLoss
+          draggable
+          pauseOnHover
+        />
+      </div>
+    </Router>
+  );
+}
+
+export default App;
+
+//============================================================================
+// 7. Additional API Endpoints for Admin Dashboard
+//============================================================================
+
+// EmailSystem.API/Controllers/AdminController.cs
+using Microsoft.AspNetCore.Mvc;
+using EmailSystem.Data;
+using EmailSystem.Data.Models;
+using Microsoft.EntityFrameworkCore;
+using EmailSystem.API.DTOs;
+
+namespace EmailSystem.API.Controllers;
+
+[ApiController]
+[Route("api/[controller]")]
+public class AdminController : ControllerBase
+{
+    private readonly EmailDbContext _context;
+    private readonly ILogger<AdminController> _logger;
+
+    public AdminController(EmailDbContext context, ILogger<AdminController> logger)
+    {
+        _context = context;
+        _logger = logger;
+    }
+
+    [HttpGet("applications")]
+    public async Task<ActionResult<IEnumerable<ApplicationResponseDto>>> GetApplications(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var applications = await _context.Applications
+            .OrderByDescending(a => a.CreatedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(a => new ApplicationResponseDto
+            {
+                ApplicationId = a.Id,
+                Status = a.Status,
+                CreatedAt = a.CreatedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        return Ok(applications);
+    }
+
+    [HttpGet("email-stats")]
+    public async Task<ActionResult<EmailStatsDto>> GetEmailStats(CancellationToken cancellationToken = default)
+    {
+        var stats = await _context.Emails
+            .GroupBy(e => e.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToListAsync(cancellationToken);
+
+        var totalEmails = stats.Sum(s => s.Count);
+        var completed = stats.FirstOrDefault(s => s.Status == EmailStatus.Completed)?.Count ?? 0;
+        var failed = stats.FirstOrDefault(s => s.Status == EmailStatus.Failed)?.Count ?? 0;
+        var processing = stats.FirstOrDefault(s => s.Status == EmailStatus.Processing)?.Count ?? 0;
+
+        var successRate = totalEmails > 0 ? (double)completed / totalEmails * 100 : 0;
+
+        return Ok(new EmailStatsDto
+        {
+            TotalEmails = totalEmails,
+            Completed = completed,
+            Failed = failed,
+            Processing = processing,
+            SuccessRate = successRate
+        });
+    }
+
+    [HttpPost("emails/{emailId}/retry")]
+    public async Task<IActionResult> RetryFailedEmail(Guid emailId, CancellationToken cancellationToken = default)
+    {
+        var email = await _context.Emails.FindAsync(emailId);
+        
+        if (email == null)
+            return NotFound();
+
+        if (email.Status != EmailStatus.Failed)
+            return BadRequest("Only failed emails can be retried");
+
+        // Reset email status and create new outbox entry
+        email.Status = EmailStatus.Initiated;
+        email.UpdatedAt = DateTime.UtcNow;
+
+        var auditLog = new EmailAuditLog
+        {
+            Id = Guid.NewGuid(),
+            EmailId = emailId,
+            Status = EmailStatus.Initiated,
+            Details = "Email retry requested by admin"
+        };
+
+        _context.EmailAuditLogs.Add(auditLog);
+
+        // Create new outbox entry for retry
+        var emailEvent = new
+        {
+            EmailId = email.Id,
+            TemplateId = email.TemplateId,
+            Recipients = System.Text.Json.JsonSerializer.Deserialize<string[]>(email.Recipients),
+            Tokens = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(email.TokensJson),
+            Subject = email.Subject
+        };
+
+        var outboxEntry = new EmailOutbox
+        {
+            Id = Guid.NewGuid(),
+            EmailId = email.Id,
+            EventType = "EmailRequested",
+            Payload = System.Text.Json.JsonSerializer.Serialize(emailEvent)
+        };
+
+        _context.EmailOutboxes.Add(outboxEntry);
+
+        await _context.SaveChangesAsync(cancellationToken);
+
+        _logger.LogInformation("Email {EmailId} retry requested", emailId);
+
+        return Ok(new { message = "Email retry initiated" });
+    }
+}
+
+// EmailSystem.API/DTOs/EmailStatsDto.cs (Add to existing DTOs file)
+public class EmailStatsDto
+{
+    public int TotalEmails { get; set; }
+    public int Completed { get; set; }
+    public int Failed { get; set; }
+    public int Processing { get; set; }
+    public double SuccessRate { get; set; }
+}
+
+//============================================================================
+// 8. Complete Setup and Run Instructions
+//============================================================================
+
+/*
+FULL SYSTEM SETUP INSTRUCTIONS:
+
+1. Prerequisites:
+   - .NET 8 SDK
+   - Node.js 18+ and npm
+   - Docker Desktop
+   - Azure CLI (for deployment)
+   - SendGrid account (for email sending)
+
+2. Project Structure:
+   EmailNotificationSystem/
+   ├── src/
+   │   ├── SharedServices.Email/           # NuGet Package
+   │   ├── EmailSystem.API/               # Main API
+   │   ├── EmailSystem.Functions/         # Azure Durable Functions
+   │   └── EmailSystem.Data/              # Data Layer
+   ├── frontend/                          # React Frontend App
+   ├── admin-dashboard/                   # React Admin Dashboard
+   ├── tests/
+   └── docker-compose.yml
+
+3. Backend Setup (.NET Core):
+
+   # Start infrastructure services
+   docker-compose up -d
+
+   # Build entire solution
+   dotnet build
+
+   # Run database migrations
+   dotnet ef database update --project EmailSystem.API
+
+   # Start API (Terminal 1)
+   cd EmailSystem.API
+   dotnet run
+   # API will run on https://localhost:7000
+
+   # Start Azure Functions (Terminal 2)
+   cd EmailSystem.Functions
+   func start
+   # Functions will run on http://localhost:7071
+
+4. Frontend Setup (React):
+
+   # Install and start frontend application (Terminal 3)
+   cd frontend
+   npm install
+   npm start
+   # Frontend will run on http://localhost:3000
+
+   # Install and start admin dashboard (Terminal 4)
+   cd admin-dashboard
+   npm install
+   npm start
+   # Admin dashboard will run on http://localhost:3001
+
+5. Environment Configuration:
+
+   Backend Configuration (EmailSystem.API/appsettings.json):
+   {
+     "ConnectionStrings": {
+       "DefaultConnection": "Server=(localdb)\\mssqllocaldb;Database=EmailSystemDb;Trusted_Connection=true",
+       "ServiceBus": "Endpoint=sb://your-namespace.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=your-key",
+       "EmailQueueName": "email-queue"
+     }
+   }
+
+   Functions Configuration (EmailSystem.Functions/local.settings.json):
+   {
+     "Values": {
+       "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+       "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+       "ServiceBusConnection": "your-service-bus-connection-string",
+       "DefaultConnection": "your-database-connection-string",
+       "SendGridApiKey": "your-sendgrid-api-key"
+     }
+   }
+
+   Frontend Configuration (frontend/.env):
+   REACT_APP_API_URL=https://localhost:7000/api
+
+   Admin Dashboard Configuration (admin-dashboard/.env):
+   REACT_APP_API_URL=https://localhost:7000/api
+
+6. Testing the Complete Flow:
+
+   # Test frontend application submission
+   1. Navigate to http://localhost:3000
+   2. Fill out application form
+   3. Submit application
+   4. Check that confirmation message appears
+
+   # Test admin dashboard
+   1. Navigate to http://localhost:3001
+   2. View dashboard with email statistics
+   3. Check email audit log
+   4. Monitor real-time email processing
+
+   # Test API directly
+   curl -X POST https://localhost:7000/api/applications \
+     -H "Content-Type: application/json" \
+     -d '{
+       "applicantName": "John Doe",
+       "applicantEmail": "john@example.com",
+       "applicationType": "Loan",
+       "additionalData": {
+         "phoneNumber": "555-1234",
+         "income": "75000"
+       }
+     }'
+
+7. Run Unit Tests:
+   dotnet test
+
+8. Production Deployment:
+
+   Backend Deployment:
+   - Deploy EmailSystem.API to Azure App Service
+   - Deploy EmailSystem.Functions to Azure Functions
+   - Configure Azure Service Bus namespace
+   - Set up Azure SQL Database
+   - Configure Application Insights
+
+   Frontend Deployment:
+   - Build frontend: npm run build
+   - Deploy to Azure Static Web Apps or CDN
+   - Update API URLs for production
+
+   Admin Dashboard Deployment:
+   - Build admin dashboard: npm run build
+   - Deploy to Azure Static Web Apps (separate instance)
+   - Configure authentication if needed
+
+9. Monitoring and Operations:
+
+   Real-time Monitoring:
+   - Application Insights for API and Functions
+   - Service Bus metrics in Azure Portal
+   - Database performance monitoring
+   - Frontend error tracking
+
+   Admin Operations:
+   - Monitor email delivery rates via dashboard
+   - Retry failed emails through admin interface
+   - View complete audit trail
+   - Export email statistics
+
+10. Development Workflow:
+
+    Daily Development:
+    1. Start infrastructure: docker-compose up -d
+    2. Start API: dotnet run (EmailSystem.API)
+    3. Start Functions: func start (EmailSystem.Functions)
+    4. Start Frontend: npm start (frontend)
+    5. Start Admin: npm start (admin-dashboard)
+
+    Making Changes:
+    - Backend changes: dotnet build && restart services
+    - Frontend changes: hot reload automatically
+    - Database changes: dotnet ef migrations add && dotnet ef database update
+
+COMPLETE ARCHITECTURE FLOW:
+1. User submits application via React Frontend (localhost:3000)
+2. Frontend calls EmailSystem.API (localhost:7000)
+3. API creates application + email records in database
+4. Outbox pattern: Background service moves messages to Azure Service Bus
+5. Azure Durable Functions (localhost:7071) process email queue
+6. SendGrid sends actual emails to customers
+7. Complete audit trail maintained in database
+8. Admin dashboard (localhost:3001) provides real-time monitoring
+9. Email status tracked: Initiated → Created → Processing → Completed/Failed
+
+SAMPLE TEST SCENARIOS:
+- Submit loan application → Verify loan-confirmation template sent
+- Submit account application → Verify account-confirmation template sent
+- Monitor admin dashboard → See real-time statistics
+- Simulate email failure → Verify retry functionality
+- Check audit logs → Verify complete tracking
+
+This complete system implements all acceptance criteria with:
+✅ Frontend application for submissions
+✅ Admin dashboard for monitoring
+✅ Shared API with outbox pattern
+✅ Azure Durable Functions for email processing
+✅ Complete audit trail and status tracking
+✅ IEmailSender and IEventPublisher abstractions
+✅ Unit and integration tests
+✅ Docker-based local development
+✅ Production deployment guidance
+*/
