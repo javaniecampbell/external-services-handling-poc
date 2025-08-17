@@ -41,7 +41,7 @@ publish/
 
 ## Secrets
 appsettings.Production.json
-local.settings.json
+# local.settings.json
 *.pfx
 *.p12
 *.key
@@ -63,4 +63,4 @@ node_modules/
 bin
 obj
 # appsettings.json
-local.settings.json
+# local.settings.json
