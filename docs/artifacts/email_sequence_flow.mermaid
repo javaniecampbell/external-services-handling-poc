@@ -1,0 +1,100 @@
+sequenceDiagram
+    participant FE as Frontend App
+    participant API as Shared API
+    participant DB as Database
+    participant OutboxTbl as Outbox Table
+    participant EmailTbl as Emails Table
+    participant AuditTbl as Email Audit Log
+    participant BgSvc as Background Service
+    participant EventPub as Event Publisher
+    participant SvcBus as Service Bus Queue
+    participant DurableFunc as Azure Durable Functions
+    participant EmailSvc as Email Service (3rd Party)
+    participant AdminDash as Admin Dashboard
+
+    Note over FE, AdminDash: Email Notification Flow
+
+    %% Application Submission
+    FE->>+API: POST /applications (application data)
+    API->>+DB: Insert application record
+    DB-->>-API: Application ID created
+    
+    %% Email Request Preparation
+    API->>+EmailTbl: Insert email record (templateId, recipients, tokens, status: INITIATED)
+    EmailTbl-->>-API: Email ID created
+    
+    API->>+AuditTbl: Log email audit (status: INITIATED)
+    AuditTbl-->>-API: Audit logged
+    
+    %% Outbox Pattern Implementation
+    API->>+OutboxTbl: Insert outbox message (emailId, eventType, payload)
+    OutboxTbl-->>-API: Outbox record created
+    
+    API-->>-FE: 202 Accepted (application submitted successfully)
+    
+    %% Background Processing
+    loop Background Service Polling
+        BgSvc->>+OutboxTbl: Query pending outbox messages
+        OutboxTbl-->>-BgSvc: Return pending messages
+        
+        alt Messages found
+            BgSvc->>+AuditTbl: Update audit log (status: PROCESSING)
+            AuditTbl-->>-BgSvc: Updated
+            
+            BgSvc->>+EmailTbl: Update email status (CREATED)
+            EmailTbl-->>-BgSvc: Updated
+            
+            BgSvc->>+EventPub: PublishAsync(emailEvent)
+            EventPub->>+SvcBus: Send message to email queue
+            SvcBus-->>-EventPub: Message queued
+            EventPub-->>-BgSvc: Event published
+            
+            BgSvc->>+OutboxTbl: Mark message as processed
+            OutboxTbl-->>-BgSvc: Updated
+        end
+    end
+    
+    %% Azure Durable Functions Processing
+    SvcBus->>+DurableFunc: Trigger on queue message
+    
+    DurableFunc->>+AuditTbl: Update audit log (status: PROCESSING)
+    AuditTbl-->>-DurableFunc: Updated
+    
+    DurableFunc->>+EmailTbl: Get email details by ID
+    EmailTbl-->>-DurableFunc: Return email data (templateId, recipients, tokens)
+    
+    %% Email Service Integration
+    DurableFunc->>+EmailSvc: Send templated email
+    Note over DurableFunc, EmailSvc: IEmailSender.Send(templateId, recipients, tokens)
+    
+    alt Email sent successfully
+        EmailSvc-->>-DurableFunc: Success response
+        
+        DurableFunc->>+EmailTbl: Update email status (COMPLETED)
+        EmailTbl-->>-DurableFunc: Updated
+        
+        DurableFunc->>+AuditTbl: Update audit log (status: COMPLETED)
+        AuditTbl-->>-DurableFunc: Updated
+        
+    else Email failed
+        EmailSvc-->>DurableFunc: Error response
+        
+        DurableFunc->>+EmailTbl: Update email status (FAILED)
+        EmailTbl-->>-DurableFunc: Updated
+        
+        DurableFunc->>+AuditTbl: Update audit log (status: FAILED, error details)
+        AuditTbl-->>-DurableFunc: Updated
+        
+        %% Optional: Retry logic or dead letter queue
+        Note over DurableFunc: Handle retry logic or send to DLQ
+    end
+    
+    DurableFunc-->>-SvcBus: Processing complete
+    
+    %% Admin Dashboard Monitoring
+    AdminDash->>+API: GET /emails/audit (monitoring endpoint)
+    API->>+AuditTbl: Query audit logs
+    AuditTbl-->>-API: Return audit data
+    API-->>-AdminDash: Email status and audit trail
+    
+    Note over FE, AdminDash: Email delivered to customer
