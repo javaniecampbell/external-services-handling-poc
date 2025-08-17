@@ -62,5 +62,5 @@ node_modules/
 ## Azure Functions
 bin
 obj
-appsettings.json
+# appsettings.json
 local.settings.json
