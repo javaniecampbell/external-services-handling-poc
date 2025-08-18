@@ -1,0 +1,27 @@
+{
+  "name": "email-notification-system",
+  "version": "1.0.0",
+  "description": "Email Notification System - Complete Workspace",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "admin-dashboard"
+  ],
+  "scripts": {
+    "build": "npm run build:frontend && npm run build:admin",
+    "build:frontend": "cd frontend && npm run build",
+    "build:admin": "cd admin-dashboard && npm run build",
+    "start": "concurrently \"npm run start:frontend\" \"npm run start:admin\"",
+    "start:frontend": "cd frontend && npm start",
+    "start:admin": "cd admin-dashboard && npm start",
+    "test": "npm run test:frontend && npm run test:admin",
+    "test:frontend": "cd frontend && npm test -- --watchAll=false",
+    "test:admin": "cd admin-dashboard && npm test -- --watchAll=false",
+    "lint": "npm run lint:frontend && npm run lint:admin",
+    "lint:frontend": "cd frontend && npm run lint",
+    "lint:admin": "cd admin-dashboard && npm run lint"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.0"
+  }
+}
