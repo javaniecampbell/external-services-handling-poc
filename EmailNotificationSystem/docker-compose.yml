@@ -2,8 +2,10 @@
 version: '3.8'
 
 services:
+  # Database
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: emailsystem-sqlserver
     environment:
       SA_PASSWORD: "YourStrong@Passw0rd"
       ACCEPT_EULA: "Y"
@@ -11,17 +13,158 @@ services:
       - "1433:1433"
     volumes:
       - sqlserver_data:/var/opt/mssql
+    networks:
+      - emailsystem-network
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P YourStrong@Passw0rd -Q 'SELECT 1'"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
 
+  # Azure Storage Emulator
   azurite:
     image: mcr.microsoft.com/azure-storage/azurite:latest
+    container_name: emailsystem-azurite
     ports:
       - "10000:10000"
       - "10001:10001"
       - "10002:10002"
     volumes:
       - azurite_data:/data
+    networks:
+      - emailsystem-network
     command: "azurite --blobHost 0.0.0.0 --queueHost 0.0.0.0 --tableHost 0.0.0.0"
+
+  # Service Bus Emulator (using Azurite queues)
+  servicebus-emulator:
+    image: mcr.microsoft.com/azure-service-bus/emulator:latest
+    container_name: emailsystem-servicebus
+    ports:
+      - "5672:5672"
+    environment:
+      AZURE_SERVICE_BUS_EMULATOR_ENABLE_SSL: "false"
+    networks:
+      - emailsystem-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5672"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Main API
+  api:
+    build:
+      context: .
+      dockerfile: EmailSystem.API/Dockerfile
+    container_name: emailsystem-api
+    ports:
+      - "5000:80"
+    environment:
+      ASPNETCORE_ENVIRONMENT: "Development"
+      ASPNETCORE_URLS: "http://+:80"
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=EmailSystemDb;User Id=sa;Password=YourStrong@Passw0rd;TrustServerCertificate=true;MultipleActiveResultSets=true"
+      ConnectionStrings__ServiceBus: "Endpoint=sb://servicebus-emulator:5672/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=dummy-key"
+      ConnectionStrings__EmailQueueName: "email-queue"
+      Serilog__WriteTo__0__Name: "Console"
+      Serilog__MinimumLevel: "Information"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      azurite:
+        condition: service_started
+    networks:
+      - emailsystem-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+
+  # Azure Functions
+  functions:
+    build:
+      context: .
+      dockerfile: EmailSystem.Functions/Dockerfile
+    container_name: emailsystem-functions
+    ports:
+      - "7071:80"
+    environment:
+      AzureWebJobsStorage: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;TableEndpoint=http://azurite:10002/devstoreaccount1;"
+      FUNCTIONS_WORKER_RUNTIME: "dotnet-isolated"
+      ServiceBusConnection: "Endpoint=sb://servicebus-emulator:5672/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=dummy-key"
+      DefaultConnection: "Server=sqlserver,1433;Database=EmailSystemDb;User Id=sa;Password=YourStrong@Passw0rd;TrustServerCertificate=true;MultipleActiveResultSets=true"
+      SendGridApiKey: "your-sendgrid-api-key-here"
+      AzureFunctionsJobHost__Logging__Console__IsEnabled: "true"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      azurite:
+        condition: service_started
+      api:
+        condition: service_healthy
+    networks:
+      - emailsystem-network
+    restart: unless-stopped
+
+  # Frontend Application
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: emailsystem-frontend
+    ports:
+      - "3000:80"
+    environment:
+      REACT_APP_API_URL: "http://localhost:5000/api"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - emailsystem-network
+    restart: unless-stopped
+
+  # Admin Dashboard
+  admin-dashboard:
+    build:
+      context: .
+      dockerfile: admin-dashboard/Dockerfile
+    container_name: emailsystem-admin
+    ports:
+      - "3001:80"
+    environment:
+      REACT_APP_API_URL: "http://localhost:5000/api"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - emailsystem-network
+    restart: unless-stopped
+
+  # Database Migration Service
+  migration:
+    build:
+      context: .
+      dockerfile: EmailSystem.API/Dockerfile
+    container_name: emailsystem-migration
+    environment:
+      ConnectionStrings__DefaultConnection: "Server=sqlserver,1433;Database=EmailSystemDb;User Id=sa;Password=YourStrong@Passw0rd;TrustServerCertificate=true;MultipleActiveResultSets=true"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    networks:
+      - emailsystem-network
+    command: ["dotnet", "ef", "database", "update"]
+    restart: "no"
+
+networks:
+  emailsystem-network:
+    driver: bridge
+    name: emailsystem-network
 
 volumes:
   sqlserver_data:
+    name: emailsystem-sqlserver-data
   azurite_data:
+    name: emailsystem-azurite-data
+
