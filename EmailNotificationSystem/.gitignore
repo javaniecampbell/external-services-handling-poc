@@ -41,7 +41,7 @@ publish/
 
 ## Secrets
 appsettings.Production.json
-# local.settings.json
+local.settings.json
 *.pfx
 *.p12
 *.key
@@ -62,5 +62,5 @@ node_modules/
 ## Azure Functions
 bin
 obj
-# appsettings.json
-# local.settings.json
+appsettings.json
+local.settings.json
