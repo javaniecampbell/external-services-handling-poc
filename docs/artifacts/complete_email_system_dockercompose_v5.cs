@@ -1815,7 +1815,8 @@ public class HealthController : ControllerBase
 // BUILD AND RUN SCRIPTS
 //============================================================================
 
-// build.sh (Linux/Mac)
+// build.sh 
+// (Linux/Mac)
 /*
 #!/bin/bash
 echo "Building Email System - All Components"
@@ -1855,7 +1856,8 @@ echo "To view logs: docker-compose logs -f"
 echo "To stop:      docker-compose down"
 */
 
-// build.bat (Windows)
+// build.bat 
+// (Windows)
 /*
 @echo off
 echo Building Email System - All Components
@@ -2962,7 +2964,8 @@ public class AdminController : ControllerBase
     }
 }
 
-// EmailSystem.API/DTOs/EmailStatsDto.cs (Add to existing DTOs file)
+// EmailSystem.API/DTOs/EmailStatsDto.cs 
+// (Add to existing DTOs file)
 public class EmailStatsDto
 {
     public int TotalEmails { get; set; }
