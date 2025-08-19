@@ -185,7 +185,8 @@ public class SignalRNotificationService : INotificationService
     }
 }
 
-// EmailSystem.API/Services/ApplicationService.cs (Update existing service)
+// EmailSystem.API/Services/ApplicationService.cs
+// (Update existing service)
 public class ApplicationService
 {
     private readonly EmailDbContext _context;
@@ -295,7 +296,8 @@ public class ApplicationService
     // ... rest of existing methods
 }
 
-// EmailSystem.API/Services/OutboxProcessorService.cs (Update existing service)
+// EmailSystem.API/Services/OutboxProcessorService.cs
+// (Update existing service)
 public class OutboxProcessorService : BackgroundService
 {
     private readonly IServiceProvider _serviceProvider;
@@ -394,7 +396,8 @@ public class OutboxProcessorService : BackgroundService
     }
 }
 
-// EmailSystem.API/Program.cs (Update to include SignalR)
+// EmailSystem.API/Program.cs
+// (Update to include SignalR)
 using EmailSystem.API.Services;
 using EmailSystem.API.Hubs;
 using EmailSystem.Data;
@@ -599,7 +602,8 @@ public class SignalRService : ISignalRService, IDisposable
     }
 }
 
-// EmailSystem.Functions/EmailFunctions.cs (Update existing functions)
+// EmailSystem.Functions/EmailFunctions.cs
+// (Update existing functions)
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.DurableTask;
 using Microsoft.Extensions.Logging;
@@ -746,7 +750,8 @@ public class EmailFunctions
     }
 }
 
-// EmailSystem.Functions/Program.cs (Update to include SignalR)
+// EmailSystem.Functions/Program.cs
+// (Update to include SignalR)
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -2569,7 +2574,8 @@ public class HealthController : ControllerBase
 // BUILD AND RUN SCRIPTS
 //============================================================================
 
-// build.sh (Linux/Mac)
+// build.sh
+// (Linux/Mac)
 /*
 #!/bin/bash
 echo "Building Email System - All Components"
@@ -2609,7 +2615,8 @@ echo "To view logs: docker-compose logs -f"
 echo "To stop:      docker-compose down"
 */
 
-// build.bat (Windows)
+// build.bat
+// (Windows)
 /*
 @echo off
 echo Building Email System - All Components
@@ -2842,7 +2849,8 @@ class SignalRService {
 
 export const signalRService = new SignalRService();
 
-// frontend/src/components/ApplicationForm.tsx (Update with SignalR integration)
+// frontend/src/components/ApplicationForm.tsx
+// (Update with SignalR integration)
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
@@ -3372,7 +3380,8 @@ class AdminSignalRService {
 
 export const adminSignalRService = new AdminSignalRService();
 
-// admin-dashboard/src/components/Dashboard.tsx (Update with real-time features)
+// admin-dashboard/src/components/Dashboard.tsx
+// (Update with real-time features)
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 import { format } from 'date-fns';
@@ -4670,7 +4679,8 @@ public class AdminController : ControllerBase
     }
 }
 
-// EmailSystem.API/DTOs/EmailStatsDto.cs (Add to existing DTOs file)
+// EmailSystem.API/DTOs/EmailStatsDto.cs
+// (Add to existing DTOs file)
 public class EmailStatsDto
 {
     public int TotalEmails { get; set; }
