@@ -1,3 +1,4 @@
+// (Update existing functions)
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.DurableTask;
 using Microsoft.Extensions.Logging;
@@ -5,6 +6,7 @@ using SharedServices.Email.Events;
 using SharedServices.Email.Abstractions;
 using EmailSystem.Data;
 using EmailSystem.Data.Models;
+using EmailSystem.Functions.Services;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 
@@ -14,12 +16,14 @@ public class EmailFunctions
 {
     private readonly EmailDbContext _context;
     private readonly IEmailSender _emailSender;
+    private readonly ISignalRService _signalRService;
     private readonly ILogger<EmailFunctions> _logger;
 
-    public EmailFunctions(EmailDbContext context, IEmailSender emailSender, ILogger<EmailFunctions> logger)
+    public EmailFunctions(EmailDbContext context, IEmailSender emailSender, ISignalRService signalRService, ILogger<EmailFunctions> logger)
     {
         _context = context;
         _emailSender = emailSender;
+        _signalRService = signalRService;
         _logger = logger;
     }
 
@@ -132,6 +136,9 @@ public class EmailFunctions
 
             _context.EmailAuditLogs.Add(auditLog);
             await _context.SaveChangesAsync();
+
+            // Send SignalR notification
+            await _signalRService.NotifyEmailStatusChanged(emailId, status.ToString(), details, email.ApplicationId);
 
             _logger.LogInformation("Updated email {EmailId} status to {Status}", emailId, status);
         }

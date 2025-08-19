@@ -47,6 +47,7 @@ public class OutboxProcessorService : BackgroundService
         using var scope = _serviceProvider.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<EmailDbContext>();
         var eventPublisher = scope.ServiceProvider.GetRequiredService<IEventPublisher>();
+        var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
 
         var pendingMessages = await context.EmailOutboxes
             .Where(msg => !msg.IsProcessed)
@@ -79,6 +80,9 @@ public class OutboxProcessorService : BackgroundService
                         Details = "Email moved to processing queue"
                     };
                     context.EmailAuditLogs.Add(auditLog);
+
+                    // Send SignalR notification
+                    await notificationService.NotifyEmailStatusChanged(email.Id, EmailStatus.Created, "Email moved to processing queue", email.ApplicationId);
                 }
 
                 // Publish to service bus

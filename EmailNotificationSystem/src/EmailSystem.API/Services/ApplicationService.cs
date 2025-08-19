@@ -4,17 +4,20 @@ using EmailSystem.API.DTOs;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using SharedServices.Email.Events;
+using System;
 
 namespace EmailSystem.API.Services;
 
 public class ApplicationService
 {
     private readonly EmailDbContext _context;
+    private readonly INotificationService _notificationService;
     private readonly ILogger<ApplicationService> _logger;
 
-    public ApplicationService(EmailDbContext context, ILogger<ApplicationService> logger)
+    public ApplicationService(EmailDbContext context, INotificationService notificationService, ILogger<ApplicationService> logger)
     {
         _context = context;
+        _notificationService = notificationService;
         _logger = logger;
     }
 
@@ -24,7 +27,7 @@ public class ApplicationService
         
         try
         {
-            // Create application
+            // Create application (existing code)
             var application = new Application
             {
                 Id = Guid.NewGuid(),
@@ -36,7 +39,7 @@ public class ApplicationService
 
             _context.Applications.Add(application);
 
-            // Create email record
+            // Create email record (existing code)
             var email = new Email
             {
                 Id = Guid.NewGuid(),
@@ -56,7 +59,7 @@ public class ApplicationService
 
             _context.Emails.Add(email);
 
-            // Create audit log
+            // Create audit log (existing code)
             var auditLog = new EmailAuditLog
             {
                 Id = Guid.NewGuid(),
@@ -67,7 +70,7 @@ public class ApplicationService
 
             _context.EmailAuditLogs.Add(auditLog);
 
-            // Create outbox entry
+            // Create outbox entry (existing code)
             var emailEvent = new EmailEvent
             {
                 EmailId = email.Id,
@@ -89,6 +92,10 @@ public class ApplicationService
 
             await _context.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+
+            // Send SignalR notifications
+            await _notificationService.NotifyApplicationCreated(application.Id, application.ApplicantName, application.ApplicationType);
+            await _notificationService.NotifyEmailStatusChanged(email.Id, EmailStatus.Initiated, "Email request created", application.Id);
 
             _logger.LogInformation("Application {ApplicationId} created successfully", application.Id);
 

@@ -1,3 +1,5 @@
+using System;
+
 namespace EmailSystem.Data.Models;
 
 public class EmailAuditLog
@@ -8,6 +10,6 @@ public class EmailAuditLog
     public string? Details { get; set; }
     public string? ErrorMessage { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
-    
+
     public virtual Email Email { get; set; } = null!;
 }

@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+
 namespace EmailSystem.Data.Models;
 
 public class Email
@@ -12,11 +15,11 @@ public class Email
     public string? ErrorMessage { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
-    
+
     // Foreign key
     public Guid? ApplicationId { get; set; }
     public virtual Application? Application { get; set; }
-    
+
     public virtual ICollection<EmailAuditLog> AuditLogs { get; set; } = new List<EmailAuditLog>();
 }
 

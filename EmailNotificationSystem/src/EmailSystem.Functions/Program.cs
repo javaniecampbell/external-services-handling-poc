@@ -1,3 +1,4 @@
+// (Update to include SignalR)
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,6 +27,9 @@ var host = new HostBuilder()
 
         // Email service
         services.AddScoped<IEmailSender, SendGridEmailSender>();
+
+        // SignalR service
+        services.AddSingleton<ISignalRService, SignalRService>();
     })
     .Build();
 
