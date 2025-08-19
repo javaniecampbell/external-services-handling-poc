@@ -1,3 +1,4 @@
+# // (Updated with SignalR support)
 
 version: '3.8'
 
@@ -51,7 +52,7 @@ services:
       timeout: 10s
       retries: 5
 
-  # Main API
+  # Main API with SignalR
   api:
     build:
       context: .
@@ -67,6 +68,9 @@ services:
       ConnectionStrings__EmailQueueName: "email-queue"
       Serilog__WriteTo__0__Name: "Console"
       Serilog__MinimumLevel: "Information"
+      # SignalR specific settings
+      SignalR__HubUrl: "/emailHub"
+      SignalR__EnableDetailedErrors: "true"
     depends_on:
       sqlserver:
         condition: service_healthy
@@ -81,7 +85,7 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # Azure Functions
+  # Azure Functions with SignalR client
   functions:
     build:
       context: .
@@ -95,6 +99,8 @@ services:
       ServiceBusConnection: "Endpoint=sb://servicebus-emulator:5672/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=dummy-key"
       DefaultConnection: "Server=sqlserver,1433;Database=EmailSystemDb;User Id=sa;Password=YourStrong@Passw0rd;TrustServerCertificate=true;MultipleActiveResultSets=true"
       SendGridApiKey: "your-sendgrid-api-key-here"
+      # SignalR client settings
+      SignalRHubUrl: "http://api:80/emailHub"
       AzureFunctionsJobHost__Logging__Console__IsEnabled: "true"
     depends_on:
       sqlserver:
@@ -107,16 +113,20 @@ services:
       - emailsystem-network
     restart: unless-stopped
 
-  # Frontend Application
+  # Frontend Application with SignalR client
   frontend:
     build:
       context: .
       dockerfile: frontend/Dockerfile
+      args:
+        REACT_APP_API_URL: "http://localhost:5000/api"
+        REACT_APP_SIGNALR_HUB_URL: "http://localhost:5000/emailHub"
     container_name: emailsystem-frontend
     ports:
       - "3000:80"
     environment:
       REACT_APP_API_URL: "http://localhost:5000/api"
+      REACT_APP_SIGNALR_HUB_URL: "http://localhost:5000/emailHub"
     depends_on:
       api:
         condition: service_healthy
@@ -124,16 +134,20 @@ services:
       - emailsystem-network
     restart: unless-stopped
 
-  # Admin Dashboard
+  # Admin Dashboard with SignalR client
   admin-dashboard:
     build:
       context: .
       dockerfile: admin-dashboard/Dockerfile
+      args:
+        REACT_APP_API_URL: "http://localhost:5000/api"
+        REACT_APP_SIGNALR_HUB_URL: "http://localhost:5000/emailHub"
     container_name: emailsystem-admin
     ports:
       - "3001:80"
     environment:
       REACT_APP_API_URL: "http://localhost:5000/api"
+      REACT_APP_SIGNALR_HUB_URL: "http://localhost:5000/emailHub"
     depends_on:
       api:
         condition: service_healthy
