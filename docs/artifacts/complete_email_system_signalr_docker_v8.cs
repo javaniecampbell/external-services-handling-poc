@@ -185,7 +185,8 @@ public class SignalRNotificationService : INotificationService
     }
 }
 
-// EmailSystem.API/Services/ApplicationService.cs (Update existing service)
+// EmailSystem.API/Services/ApplicationService.cs
+// (Update existing service)
 public class ApplicationService
 {
     private readonly EmailDbContext _context;
@@ -295,7 +296,8 @@ public class ApplicationService
     // ... rest of existing methods
 }
 
-// EmailSystem.API/Services/OutboxProcessorService.cs (Update existing service)
+// EmailSystem.API/Services/OutboxProcessorService.cs
+// (Update existing service)
 public class OutboxProcessorService : BackgroundService
 {
     private readonly IServiceProvider _serviceProvider;
@@ -394,7 +396,8 @@ public class OutboxProcessorService : BackgroundService
     }
 }
 
-// EmailSystem.API/Program.cs (Update to include SignalR)
+// EmailSystem.API/Program.cs
+// (Update to include SignalR)
 using EmailSystem.API.Services;
 using EmailSystem.API.Hubs;
 using EmailSystem.Data;
@@ -599,7 +602,8 @@ public class SignalRService : ISignalRService, IDisposable
     }
 }
 
-// EmailSystem.Functions/EmailFunctions.cs (Update existing functions)
+// EmailSystem.Functions/EmailFunctions.cs
+// (Update existing functions)
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.DurableTask;
 using Microsoft.Extensions.Logging;
@@ -746,7 +750,8 @@ public class EmailFunctions
     }
 }
 
-// EmailSystem.Functions/Program.cs (Update to include SignalR)
+// EmailSystem.Functions/Program.cs
+// (Update to include SignalR)
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -2256,7 +2261,8 @@ http {
 // 5. DOCKER CONFIGURATION UPDATES FOR SIGNALR
 //============================================================================
 
-// docker-compose.yml (Updated with SignalR support)
+// docker-compose.yml
+// (Updated with SignalR support)
 /*
 version: '3.8'
 
@@ -2441,7 +2447,8 @@ volumes:
     name: emailsystem-azurite-data
 */
 
-// frontend/Dockerfile (Updated with build args)
+// frontend/Dockerfile
+// (Updated with build args)
 /*
 # Build stage
 FROM node:18-alpine AS build
@@ -2471,7 +2478,8 @@ EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 */
 
-// admin-dashboard/Dockerfile (Updated with build args)
+// admin-dashboard/Dockerfile
+// (Updated with build args)
 /*
 # Build stage
 FROM node:18-alpine AS build
@@ -2501,7 +2509,8 @@ EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 */
 
-// EmailSystem.API/appsettings.Docker.json (Updated with SignalR config)
+// EmailSystem.API/appsettings.Docker.json
+// (Updated with SignalR config)
 /*
 {
   "Logging": {
@@ -2930,7 +2939,8 @@ public class HealthController : ControllerBase
 // BUILD AND RUN SCRIPTS
 //============================================================================
 
-// build.sh (Linux/Mac)
+// build.sh
+// (Linux/Mac)
 /*
 #!/bin/bash
 echo "Building Email System - All Components"
@@ -2970,7 +2980,8 @@ echo "To view logs: docker-compose logs -f"
 echo "To stop:      docker-compose down"
 */
 
-// build.bat (Windows)
+// build.bat
+// (Windows)
 /*
 @echo off
 echo Building Email System - All Components
@@ -3015,7 +3026,8 @@ pause
 // 3. SIGNALR INTEGRATION - REACT FRONTEND
 //============================================================================
 
-// frontend/package.json (Add SignalR package)
+// frontend/package.json
+// (Add SignalR package)
 /*
 {
   "name": "email-system-frontend",
@@ -3203,7 +3215,8 @@ class SignalRService {
 
 export const signalRService = new SignalRService();
 
-// frontend/src/components/ApplicationForm.tsx (Update with SignalR integration)
+// frontend/src/components/ApplicationForm.tsx
+// (Update with SignalR integration)
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
@@ -3489,7 +3502,8 @@ export default ApplicationForm;
 // 4. SIGNALR INTEGRATION - ADMIN DASHBOARD
 //============================================================================
 
-// admin-dashboard/package.json (Add SignalR package)
+// admin-dashboard/package.json
+// (Add SignalR package)
 /*
 {
   "dependencies": {
@@ -3733,7 +3747,8 @@ class AdminSignalRService {
 
 export const adminSignalRService = new AdminSignalRService();
 
-// admin-dashboard/src/components/Dashboard.tsx (Update with real-time features)
+// admin-dashboard/src/components/Dashboard.tsx
+// (Update with real-time features)
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 import { format } from 'date-fns';
@@ -5031,7 +5046,8 @@ public class AdminController : ControllerBase
     }
 }
 
-// EmailSystem.API/DTOs/EmailStatsDto.cs (Add to existing DTOs file)
+// EmailSystem.API/DTOs/EmailStatsDto.cs
+// (Add to existing DTOs file)
 public class EmailStatsDto
 {
     public int TotalEmails { get; set; }
