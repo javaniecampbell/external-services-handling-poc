@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+// (Update with SignalR integration)
+import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
 import { applicationService } from '../services/api';
+import { signalRService, ApplicationEmailNotification } from '../services/signalRService';
 import { ApplicationRequest } from '../types';
 
 interface FormData {
@@ -16,6 +18,8 @@ interface FormData {
 const ApplicationForm: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedApplication, setSubmittedApplication] = useState<string | null>(null);
+  const [emailStatus, setEmailStatus] = useState<string>('');
+  const [signalRStatus, setSignalRStatus] = useState<string>('Connecting...');
 
   const {
     register,
@@ -23,6 +27,36 @@ const ApplicationForm: React.FC = () => {
     formState: { errors },
     reset
   } = useForm<FormData>();
+
+  useEffect(() => {
+    // Initialize SignalR connection
+    const initializeSignalR = async () => {
+      try {
+        await signalRService.startConnection();
+        setSignalRStatus('Connected');
+      } catch (error) {
+        setSignalRStatus('Failed to connect');
+        console.error('Failed to initialize SignalR:', error);
+      }
+    };
+
+    initializeSignalR();
+
+    // Listen for email status changes
+    const handleEmailStatusChange = (event: CustomEvent<ApplicationEmailNotification>) => {
+      const notification = event.detail;
+      if (notification.applicationId === submittedApplication) {
+        setEmailStatus(notification.status);
+      }
+    };
+
+    window.addEventListener('emailStatusChanged', handleEmailStatusChange as EventListener);
+
+    return () => {
+      window.removeEventListener('emailStatusChanged', handleEmailStatusChange as EventListener);
+      signalRService.stopConnection();
+    };
+  }, [submittedApplication]);
 
   const onSubmit = async (data: FormData) => {
     setIsSubmitting(true);
@@ -43,6 +77,11 @@ const ApplicationForm: React.FC = () => {
       
       toast.success('Application submitted successfully!');
       setSubmittedApplication(response.applicationId);
+      setEmailStatus('Initiated');
+      
+      // Join SignalR group for this application
+      await signalRService.joinApplicationGroup(response.applicationId);
+      
       reset();
     } catch (error: any) {
       toast.error(error.response?.data?.message || 'Failed to submit application');
@@ -64,13 +103,42 @@ const ApplicationForm: React.FC = () => {
           <p className="text-green-700 mb-4">
             Your application has been successfully submitted and a confirmation email will be sent shortly.
           </p>
-          <div className="bg-white p-3 rounded border border-green-200 mb-4">
-            <p className="text-sm text-gray-600">Application ID:</p>
-            <p className="font-mono text-sm text-gray-800 break-all">{submittedApplication}</p>
+          
+          {/* Real-time email status */}
+          <div className="bg-white p-4 rounded border border-green-200 mb-4">
+            <div className="mb-2">
+              <p className="text-sm text-gray-600">Application ID:</p>
+              <p className="font-mono text-sm text-gray-800 break-all">{submittedApplication}</p>
+            </div>
+            <div className="mb-2">
+              <p className="text-sm text-gray-600">Email Status:</p>
+              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                emailStatus === 'Completed' ? 'bg-green-100 text-green-800' :
+                emailStatus === 'Processing' ? 'bg-yellow-100 text-yellow-800' :
+                emailStatus === 'Failed' ? 'bg-red-100 text-red-800' :
+                'bg-blue-100 text-blue-800'
+              }`}>
+                {emailStatus || 'Initiated'}
+              </span>
+            </div>
           </div>
+
+          {/* SignalR connection status */}
+          <div className="mb-4">
+            <p className="text-xs text-gray-500">
+              Real-time updates: <span className={signalRStatus === 'Connected' ? 'text-green-600' : 'text-red-600'}>
+                {signalRStatus}
+              </span>
+            </p>
+          </div>
+          
           <button
-            onClick={() => {
+            onClick={async () => {
+              if (submittedApplication) {
+                await signalRService.leaveApplicationGroup(submittedApplication);
+              }
               setSubmittedApplication(null);
+              setEmailStatus('');
               reset();
             }}
             className="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 transition-colors"
@@ -86,7 +154,20 @@ const ApplicationForm: React.FC = () => {
     <div className="max-w-md mx-auto mt-8 p-6 bg-white shadow-lg rounded-lg">
       <h2 className="text-2xl font-bold text-gray-800 mb-6 text-center">Submit Application</h2>
       
+      {/* SignalR Status Indicator */}
+      <div className="mb-4 text-center">
+        <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs ${
+          signalRStatus === 'Connected' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+        }`}>
+          <span className={`w-2 h-2 rounded-full mr-1 ${
+            signalRStatus === 'Connected' ? 'bg-green-400' : 'bg-red-400'
+          }`}></span>
+          Real-time notifications: {signalRStatus}
+        </span>
+      </div>
+      
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+        {/* Existing form fields remain the same */}
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
             Full Name *

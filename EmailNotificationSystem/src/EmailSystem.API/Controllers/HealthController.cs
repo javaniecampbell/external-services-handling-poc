@@ -1,4 +1,3 @@
-/*
 using Microsoft.AspNetCore.Mvc;
 using EmailSystem.Data;
 using Microsoft.EntityFrameworkCore;
@@ -43,4 +42,4 @@ public class HealthController : ControllerBase
         }
     }
 }
-*/
+

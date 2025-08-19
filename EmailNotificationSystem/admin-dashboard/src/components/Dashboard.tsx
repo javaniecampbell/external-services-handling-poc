@@ -1,7 +1,9 @@
+// (Update with real-time features)
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 import { format } from 'date-fns';
 import { adminService } from '../services/adminApi';
+import { adminSignalRService, EmailStatsNotification } from '../services/adminSignalRService';
 import { EmailAudit, EmailStats } from '../types';
 
 const Dashboard: React.FC = () => {
@@ -9,6 +11,8 @@ const Dashboard: React.FC = () => {
   const [emailStats, setEmailStats] = useState<EmailStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [connectionStatus, setConnectionStatus] = useState<string>('Connecting...');
+  const [realtimeUpdates, setRealtimeUpdates] = useState<number>(0);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -29,6 +33,56 @@ const Dashboard: React.FC = () => {
 
     fetchData();
   }, [refreshKey]);
+
+  useEffect(() => {
+    // Initialize SignalR connection
+    const initializeSignalR = async () => {
+      try {
+        await adminSignalRService.startConnection();
+        setConnectionStatus('Connected');
+      } catch (error) {
+        setConnectionStatus('Failed to connect');
+        console.error('Failed to initialize SignalR:', error);
+      }
+    };
+
+    initializeSignalR();
+
+    // Handle real-time email stats updates
+    const handleEmailStatsUpdate = (stats: EmailStatsNotification) => {
+      setEmailStats({
+        totalEmails: stats.totalEmails,
+        completed: stats.completed,
+        failed: stats.failed,
+        processing: stats.processing,
+        successRate: stats.successRate
+      });
+      setRealtimeUpdates(prev => prev + 1);
+    };
+
+    // Handle real-time email status changes
+    const handleEmailStatusChange = () => {
+      // Refresh audit data
+      setRefreshKey(prev => prev + 1);
+      setRealtimeUpdates(prev => prev + 1);
+    };
+
+    // Handle new applications
+    const handleApplicationCreated = () => {
+      setRealtimeUpdates(prev => prev + 1);
+    };
+
+    adminSignalRService.on('emailStatsUpdated', handleEmailStatsUpdate);
+    adminSignalRService.on('emailStatusChanged', handleEmailStatusChange);
+    adminSignalRService.on('applicationCreated', handleApplicationCreated);
+
+    return () => {
+      adminSignalRService.off('emailStatsUpdated', handleEmailStatsUpdate);
+      adminSignalRService.off('emailStatusChanged', handleEmailStatusChange);
+      adminSignalRService.off('applicationCreated', handleApplicationCreated);
+      adminSignalRService.stopConnection();
+    };
+  }, []);
 
   const handleRefresh = () => {
     setRefreshKey(prev => prev + 1);
@@ -75,9 +129,26 @@ const Dashboard: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {/* Header with real-time status */}
       <div className="flex justify-between items-center">
-        <h1 className="text-3xl font-bold text-gray-900">Email System Dashboard</h1>
+        <div>
+          <h1 className="text-3xl font-bold text-gray-900">Email System Dashboard</h1>
+          <div className="flex items-center mt-2 space-x-4">
+            <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs ${
+              connectionStatus === 'Connected' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+            }`}>
+              <span className={`w-2 h-2 rounded-full mr-1 ${
+                connectionStatus === 'Connected' ? 'bg-green-400' : 'bg-red-400'
+              }`}></span>
+              Real-time: {connectionStatus}
+            </span>
+            {realtimeUpdates > 0 && (
+              <span className="inline-flex items-center px-2 py-1 rounded-full text-xs bg-blue-100 text-blue-800">
+                🔄 {realtimeUpdates} live updates
+              </span>
+            )}
+          </div>
+        </div>
         <button
           onClick={handleRefresh}
           className="bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-2"
@@ -89,10 +160,13 @@ const Dashboard: React.FC = () => {
         </button>
       </div>
 
-      {/* Stats Cards */}
+      {/* Stats Cards with real-time updates */}
       {emailStats && (
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-          <div className="bg-white p-6 rounded-lg shadow">
+          <div className="bg-white p-6 rounded-lg shadow relative">
+            {realtimeUpdates > 0 && (
+              <div className="absolute top-2 right-2 w-3 h-3 bg-green-400 rounded-full animate-pulse"></div>
+            )}
             <div className="flex items-center">
               <div className="p-3 rounded-full bg-blue-100">
                 <svg className="w-6 h-6 text-blue-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -106,7 +180,10 @@ const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          <div className="bg-white p-6 rounded-lg shadow">
+          <div className="bg-white p-6 rounded-lg shadow relative">
+            {realtimeUpdates > 0 && (
+              <div className="absolute top-2 right-2 w-3 h-3 bg-green-400 rounded-full animate-pulse"></div>
+            )}
             <div className="flex items-center">
               <div className="p-3 rounded-full bg-green-100">
                 <svg className="w-6 h-6 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -120,7 +197,10 @@ const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          <div className="bg-white p-6 rounded-lg shadow">
+          <div className="bg-white p-6 rounded-lg shadow relative">
+            {realtimeUpdates > 0 && (
+              <div className="absolute top-2 right-2 w-3 h-3 bg-green-400 rounded-full animate-pulse"></div>
+            )}
             <div className="flex items-center">
               <div className="p-3 rounded-full bg-red-100">
                 <svg className="w-6 h-6 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -134,7 +214,10 @@ const Dashboard: React.FC = () => {
             </div>
           </div>
 
-          <div className="bg-white p-6 rounded-lg shadow">
+          <div className="bg-white p-6 rounded-lg shadow relative">
+            {realtimeUpdates > 0 && (
+              <div className="absolute top-2 right-2 w-3 h-3 bg-green-400 rounded-full animate-pulse"></div>
+            )}
             <div className="flex items-center">
               <div className="p-3 rounded-full bg-yellow-100">
                 <svg className="w-6 h-6 text-yellow-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -150,7 +233,7 @@ const Dashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Charts */}
+      {/* Charts remain the same */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Status Distribution */}
         <div className="bg-white p-6 rounded-lg shadow">
