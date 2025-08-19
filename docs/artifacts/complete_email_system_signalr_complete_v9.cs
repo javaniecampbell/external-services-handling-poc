@@ -185,7 +185,8 @@ public class SignalRNotificationService : INotificationService
     }
 }
 
-// EmailSystem.API/Services/ApplicationService.cs (Update existing service)
+// EmailSystem.API/Services/ApplicationService.cs
+// (Update existing service)
 public class ApplicationService
 {
     private readonly EmailDbContext _context;
@@ -295,106 +296,108 @@ public class ApplicationService
     // ... rest of existing methods
 }
 
-// EmailSystem.API/Services/OutboxProcessorService.cs (Update existing service)
+// EmailSystem.API/Services/OutboxProcessorService.cs
+// (Update existing service)
 public class OutboxProcessorService : BackgroundService
 {
-    private readonly IServiceProvider _serviceProvider;
-    private readonly ILogger<OutboxProcessorService> _logger;
-    private readonly TimeSpan _pollingInterval = TimeSpan.FromSeconds(30);
+  private readonly IServiceProvider _serviceProvider;
+  private readonly ILogger<OutboxProcessorService> _logger;
+  private readonly TimeSpan _pollingInterval = TimeSpan.FromSeconds(30);
 
-    public OutboxProcessorService(IServiceProvider serviceProvider, ILogger<OutboxProcessorService> logger)
+  public OutboxProcessorService(IServiceProvider serviceProvider, ILogger<OutboxProcessorService> logger)
+  {
+    _serviceProvider = serviceProvider;
+    _logger = logger;
+  }
+
+  protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+  {
+    _logger.LogInformation("Outbox processor service started");
+
+    while (!stoppingToken.IsCancellationRequested)
     {
-        _serviceProvider = serviceProvider;
-        _logger = logger;
+      try
+      {
+        await ProcessOutboxMessages(stoppingToken);
+        await Task.Delay(_pollingInterval, stoppingToken);
+      }
+      catch (OperationCanceledException)
+      {
+        break;
+      }
+      catch (Exception ex)
+      {
+        _logger.LogError(ex, "Error processing outbox messages");
+        await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
+      }
     }
 
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        _logger.LogInformation("Outbox processor service started");
+    _logger.LogInformation("Outbox processor service stopped");
+  }
 
-        while (!stoppingToken.IsCancellationRequested)
+  private async Task ProcessOutboxMessages(CancellationToken cancellationToken)
+  {
+    using var scope = _serviceProvider.CreateScope();
+    var context = scope.ServiceProvider.GetRequiredService<EmailDbContext>();
+    var eventPublisher = scope.ServiceProvider.GetRequiredService<IEventPublisher>();
+    var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
+
+    var pendingMessages = await context.EmailOutboxes
+        .Where(msg => !msg.IsProcessed)
+        .OrderBy(msg => msg.CreatedAt)
+        .Take(10)
+        .ToListAsync(cancellationToken);
+
+    if (!pendingMessages.Any())
+      return;
+
+    _logger.LogInformation("Processing {Count} outbox messages", pendingMessages.Count);
+
+    foreach (var message in pendingMessages)
+    {
+      try
+      {
+        // Update email status to Created
+        var email = await context.Emails.FindAsync(message.EmailId);
+        if (email != null && email.Status == EmailStatus.Initiated)
         {
-            try
-            {
-                await ProcessOutboxMessages(stoppingToken);
-                await Task.Delay(_pollingInterval, stoppingToken);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Error processing outbox messages");
-                await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken);
-            }
+          email.Status = EmailStatus.Created;
+          email.UpdatedAt = DateTime.UtcNow;
+
+          // Add audit log
+          var auditLog = new EmailAuditLog
+          {
+            Id = Guid.NewGuid(),
+            EmailId = email.Id,
+            Status = EmailStatus.Created,
+            Details = "Email moved to processing queue"
+          };
+          context.EmailAuditLogs.Add(auditLog);
+
+          // Send SignalR notification
+          await notificationService.NotifyEmailStatusChanged(email.Id, EmailStatus.Created, "Email moved to processing queue", email.ApplicationId);
         }
 
-        _logger.LogInformation("Outbox processor service stopped");
+        // Publish to service bus
+        await eventPublisher.PublishAsync(message.Payload, message.EventType, cancellationToken);
+
+        // Mark as processed
+        message.IsProcessed = true;
+        message.ProcessedAt = DateTime.UtcNow;
+
+        await context.SaveChangesAsync(cancellationToken);
+        _logger.LogInformation("Processed outbox message {MessageId}", message.Id);
+      }
+      catch (Exception ex)
+      {
+        _logger.LogError(ex, "Failed to process outbox message {MessageId}", message.Id);
+      }
     }
-
-    private async Task ProcessOutboxMessages(CancellationToken cancellationToken)
-    {
-        using var scope = _serviceProvider.CreateScope();
-        var context = scope.ServiceProvider.GetRequiredService<EmailDbContext>();
-        var eventPublisher = scope.ServiceProvider.GetRequiredService<IEventPublisher>();
-        var notificationService = scope.ServiceProvider.GetRequiredService<INotificationService>();
-
-        var pendingMessages = await context.EmailOutboxes
-            .Where(msg => !msg.IsProcessed)
-            .OrderBy(msg => msg.CreatedAt)
-            .Take(10)
-            .ToListAsync(cancellationToken);
-
-        if (!pendingMessages.Any())
-            return;
-
-        _logger.LogInformation("Processing {Count} outbox messages", pendingMessages.Count);
-
-        foreach (var message in pendingMessages)
-        {
-            try
-            {
-                // Update email status to Created
-                var email = await context.Emails.FindAsync(message.EmailId);
-                if (email != null && email.Status == EmailStatus.Initiated)
-                {
-                    email.Status = EmailStatus.Created;
-                    email.UpdatedAt = DateTime.UtcNow;
-
-                    // Add audit log
-                    var auditLog = new EmailAuditLog
-                    {
-                        Id = Guid.NewGuid(),
-                        EmailId = email.Id,
-                        Status = EmailStatus.Created,
-                        Details = "Email moved to processing queue"
-                    };
-                    context.EmailAuditLogs.Add(auditLog);
-
-                    // Send SignalR notification
-                    await notificationService.NotifyEmailStatusChanged(email.Id, EmailStatus.Created, "Email moved to processing queue", email.ApplicationId);
-                }
-
-                // Publish to service bus
-                await eventPublisher.PublishAsync(message.Payload, message.EventType, cancellationToken);
-
-                // Mark as processed
-                message.IsProcessed = true;
-                message.ProcessedAt = DateTime.UtcNow;
-
-                await context.SaveChangesAsync(cancellationToken);
-                _logger.LogInformation("Processed outbox message {MessageId}", message.Id);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to process outbox message {MessageId}", message.Id);
-            }
-        }
-    }
+  }
 }
 
-// EmailSystem.API/Program.cs (Update to include SignalR)
+// EmailSystem.API/Program.cs
+// (Update to include SignalR)
 using EmailSystem.API.Services;
 using EmailSystem.API.Hubs;
 using EmailSystem.Data;
@@ -599,7 +602,8 @@ public class SignalRService : ISignalRService, IDisposable
     }
 }
 
-// EmailSystem.Functions/EmailFunctions.cs (Update existing functions)
+// EmailSystem.Functions/EmailFunctions.cs
+// (Update existing functions)
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.DurableTask;
 using Microsoft.Extensions.Logging;
@@ -746,7 +750,8 @@ public class EmailFunctions
     }
 }
 
-// EmailSystem.Functions/Program.cs (Update to include SignalR)
+// EmailSystem.Functions/Program.cs
+// (Update to include SignalR)
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -2023,77 +2028,77 @@ namespace EmailSystem.API.Tests;
 
 public class IntegrationTests : IClassFixture<WebApplicationFactory<Program>>
 {
-    private readonly WebApplicationFactory<Program> _factory;
-    private readonly HttpClient _client;
+  private readonly WebApplicationFactory<Program> _factory;
+  private readonly HttpClient _client;
 
-    public IntegrationTests(WebApplicationFactory<Program> factory)
+  public IntegrationTests(WebApplicationFactory<Program> factory)
+  {
+    _factory = factory.WithWebHostBuilder(builder =>
     {
-        _factory = factory.WithWebHostBuilder(builder =>
-        {
-            builder.ConfigureServices(services =>
-            {
-                var descriptor = services.SingleOrDefault(
-                    d => d.ServiceType == typeof(DbContextOptions<EmailDbContext>));
+      builder.ConfigureServices(services =>
+          {
+          var descriptor = services.SingleOrDefault(
+                  d => d.ServiceType == typeof(DbContextOptions<EmailDbContext>));
 
-                if (descriptor != null)
-                    services.Remove(descriptor);
+          if (descriptor != null)
+            services.Remove(descriptor);
 
-                services.AddDbContext<EmailDbContext>(options =>
-                    options.UseInMemoryDatabase("InMemoryDbForTesting"));
-            });
+          services.AddDbContext<EmailDbContext>(options =>
+                  options.UseInMemoryDatabase("InMemoryDbForTesting"));
         });
+    });
 
-        _client = _factory.CreateClient();
-    }
+    _client = _factory.CreateClient();
+  }
 
-    [Fact]
-    public async Task SubmitApplication_ShouldReturnAccepted()
+  [Fact]
+  public async Task SubmitApplication_ShouldReturnAccepted()
+  {
+    // Arrange
+    var request = new ApplicationRequestDto
     {
-        // Arrange
-        var request = new ApplicationRequestDto
-        {
-            ApplicantName = "Integration Test User",
-            ApplicantEmail = "integration@example.com",
-            ApplicationType = "Loan"
-        };
+      ApplicantName = "Integration Test User",
+      ApplicantEmail = "integration@example.com",
+      ApplicationType = "Loan"
+    };
 
-        var json = JsonSerializer.Serialize(request);
-        var content = new StringContent(json, Encoding.UTF8, "application/json");
+    var json = JsonSerializer.Serialize(request);
+    var content = new StringContent(json, Encoding.UTF8, "application/json");
 
-        // Act
-        var response = await _client.PostAsync("/api/applications", content);
+    // Act
+    var response = await _client.PostAsync("/api/applications", content);
 
-        // Assert
-        Assert.Equal(System.Net.HttpStatusCode.Accepted, response.StatusCode);
+    // Assert
+    Assert.Equal(System.Net.HttpStatusCode.Accepted, response.StatusCode);
 
-        var responseContent = await response.Content.ReadAsStringAsync();
-        var result = JsonSerializer.Deserialize<ApplicationResponseDto>(responseContent, new JsonSerializerOptions
-        {
-            PropertyNameCaseInsensitive = true
-        });
-
-        Assert.NotNull(result);
-        Assert.NotEqual(Guid.Empty, result.ApplicationId);
-        Assert.Equal("Submitted", result.Status);
-    }
-
-    [Fact]
-    public async Task GetEmailAudit_ShouldReturnAuditLogs()
+    var responseContent = await response.Content.ReadAsStringAsync();
+    var result = JsonSerializer.Deserialize<ApplicationResponseDto>(responseContent, new JsonSerializerOptions
     {
-        // Act
-        var response = await _client.GetAsync("/api/applications/emails/audit");
+      PropertyNameCaseInsensitive = true
+    });
 
-        // Assert
-        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+    Assert.NotNull(result);
+    Assert.NotEqual(Guid.Empty, result.ApplicationId);
+    Assert.Equal("Submitted", result.Status);
+  }
 
-        var responseContent = await response.Content.ReadAsStringAsync();
-        var result = JsonSerializer.Deserialize<IEnumerable<EmailAuditResponseDto>>(responseContent, new JsonSerializerOptions
-        {
-            PropertyNameCaseInsensitive = true
-        });
+  [Fact]
+  public async Task GetEmailAudit_ShouldReturnAuditLogs()
+  {
+    // Act
+    var response = await _client.GetAsync("/api/applications/emails/audit");
 
-        Assert.NotNull(result);
-    }
+    // Assert
+    Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+
+    var responseContent = await response.Content.ReadAsStringAsync();
+    var result = JsonSerializer.Deserialize<IEnumerable<EmailAuditResponseDto>>(responseContent, new JsonSerializerOptions
+    {
+      PropertyNameCaseInsensitive = true
+    });
+
+    Assert.NotNull(result);
+  }
 }
 
 //============================================================================
@@ -2256,7 +2261,8 @@ http {
 // 5. DOCKER CONFIGURATION UPDATES FOR SIGNALR
 //============================================================================
 
-// docker-compose.yml (Updated with SignalR support)
+// docker-compose.yml
+// (Updated with SignalR support)
 /*
 version: '3.8'
 
@@ -2441,7 +2447,8 @@ volumes:
     name: emailsystem-azurite-data
 */
 
-// frontend/Dockerfile (Updated with build args)
+// frontend/Dockerfile
+// (Updated with build args)
 /*
 # Build stage
 FROM node:18-alpine AS build
@@ -2471,7 +2478,8 @@ EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 */
 
-// admin-dashboard/Dockerfile (Updated with build args)
+// admin-dashboard/Dockerfile
+// (Updated with build args)
 /*
 # Build stage
 FROM node:18-alpine AS build
@@ -2501,7 +2509,8 @@ EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 */
 
-// EmailSystem.API/appsettings.Docker.json (Updated with SignalR config)
+// EmailSystem.API/appsettings.Docker.json
+// (Updated with SignalR config)
 /*
 {
   "Logging": {
@@ -2930,7 +2939,8 @@ public class HealthController : ControllerBase
 // BUILD AND RUN SCRIPTS
 //============================================================================
 
-// build.sh (Linux/Mac)
+// build.sh
+// (Linux/Mac)
 /*
 #!/bin/bash
 echo "Building Email System - All Components"
@@ -2970,7 +2980,8 @@ echo "To view logs: docker-compose logs -f"
 echo "To stop:      docker-compose down"
 */
 
-// build.bat (Windows)
+// build.bat
+// (Windows)
 /*
 @echo off
 echo Building Email System - All Components
@@ -3015,7 +3026,8 @@ pause
 // 3. SIGNALR INTEGRATION - REACT FRONTEND
 //============================================================================
 
-// frontend/package.json (Add SignalR package)
+// frontend/package.json
+// (Add SignalR package)
 /*
 {
   "name": "email-system-frontend",
@@ -3203,7 +3215,8 @@ class SignalRService {
 
 export const signalRService = new SignalRService();
 
-// frontend/src/components/ApplicationForm.tsx (Update with SignalR integration)
+// frontend/src/components/ApplicationForm.tsx
+// (Update with SignalR integration)
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'react-toastify';
@@ -3489,7 +3502,8 @@ export default ApplicationForm;
 // 4. SIGNALR INTEGRATION - ADMIN DASHBOARD
 //============================================================================
 
-// admin-dashboard/package.json (Add SignalR package)
+// admin-dashboard/package.json
+// (Add SignalR package)
 /*
 {
   "dependencies": {
@@ -3733,7 +3747,8 @@ class AdminSignalRService {
 
 export const adminSignalRService = new AdminSignalRService();
 
-// admin-dashboard/src/components/Dashboard.tsx (Update with real-time features)
+// admin-dashboard/src/components/Dashboard.tsx
+// (Update with real-time features)
 import React, { useState, useEffect } from 'react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell, ResponsiveContainer } from 'recharts';
 import { format } from 'date-fns';
@@ -5031,7 +5046,8 @@ public class AdminController : ControllerBase
     }
 }
 
-// EmailSystem.API/DTOs/EmailStatsDto.cs (Add to existing DTOs file)
+// EmailSystem.API/DTOs/EmailStatsDto.cs
+// (Add to existing DTOs file)
 public class EmailStatsDto
 {
     public int TotalEmails { get; set; }
